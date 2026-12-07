@@ -373,7 +373,7 @@ async function telegram(env, method, payload) {
   return response.json();
 }
 
-const ADMIN_HTML = String.raw\`<!doctype html>
+const ADMIN_HTML = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
