@@ -272,7 +272,25 @@ async function handleChannelPost(post, env) {
   await env.MOVIES.put("channelpost:" + post.message_id, JSON.stringify(record));
 }
 
+async function ensureChannelPostUpdates(env) {
+  const key = "config:webhook_channel_posts";
+  if (await env.MOVIES.get(key)) return;
+  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/setWebhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: "https://mh-cinema-bot.www-yabu154.workers.dev/",
+      secret_token: env.WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query", "channel_post"],
+    }),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error("Telegram webhook configuration failed");
+  await env.MOVIES.put(key, new Date().toISOString());
+}
+
 async function handleMessage(message, env) {
+  await ensureChannelPostUpdates(env);
   const chatId = message.chat.id;
   const text = (message.text || "").trim();
   if (!text) return;
