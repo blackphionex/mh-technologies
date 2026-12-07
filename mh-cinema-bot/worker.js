@@ -108,7 +108,6 @@ async function handleAdminApi(request, env, url) {
     const movie = await env.MOVIES.get("movie:" + publishMatch[1], "json");
     if (!movie) return json({ error: "Movie not found." }, 404);
     if (!movie.sourcePostId) return json({ error: "This movie has no source post in the private Telegram channel." }, 400);
-    if (movie.publishedMessageId) return json({ error: "This movie has already been published to the public channel.", published: true }, 409);
     const publicChannel = await env.MOVIES.get("config:public_channel", "json");
     if (!publicChannel?.id) return json({ error: "Public channel is not configured. In Telegram, send /setpublicchannel @YourChannelUsername to the bot." }, 400);
     const sourceChannel = await env.MOVIES.get("config:channel", "json");
@@ -122,17 +121,29 @@ async function handleAdminApi(request, env, url) {
       "",
       "👇 Tap below to choose your movie quality and receive it from MH Cinema.",
     ].filter(Boolean).join("\n").slice(0, 1024);
+    const replyMarkup = {
+      inline_keyboard: [[{
+        text: "🎬 Get This Movie",
+        url: "https://t.me/MHCinemaHubBot?start=movie_" + movie.id,
+      }]],
+    };
+    if (movie.publishedMessageId) {
+      const updated = await telegram(env, "editMessageCaption", {
+        chat_id: publicChannel.id,
+        message_id: Number(movie.publishedMessageId),
+        caption,
+        parse_mode: "HTML",
+        reply_markup: replyMarkup,
+      });
+      if (!updated.ok) return json({ error: updated.description || "Telegram could not update the published movie post." }, 502);
+      return json({ ok: true, publishedMessageId: movie.publishedMessageId, updated: true, publicChannel: publicChannel.title || publicChannel.username || "Public channel" });
+    }
     const copied = await telegram(env, "copyMessage", {
       chat_id: publicChannel.id,
       from_chat_id: movie.sourceChannelId || sourceChannel.id,
       message_id: Number(movie.sourcePostId),
       caption,
-      reply_markup: {
-        inline_keyboard: [[{
-          text: "🎬 Get This Movie",
-          url: "https://t.me/MHCinemaHubBot?start=movie_" + movie.id,
-        }]],
-      },
+      reply_markup: replyMarkup,
     });
     if (!copied.ok || !copied.result?.message_id) return json({ error: copied.description || "Telegram could not publish this movie." }, 502);
     movie.publishedMessageId = copied.result.message_id;
@@ -910,7 +921,7 @@ function render(){
   $("posterCount").textContent=movies.filter(movie=>movie.posterUrl).length;
   $("catalogueResults").textContent="Showing "+filtered.length+" of "+movies.length+" titles";
   if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies. Try another title, actor, genre or keyword.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
-  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p><p class="muted">ID: '+escapeHtml(movie.id)+' · Qualities: '+escapeHtml((movie.qualities||[]).map(item=>item.quality).join(", ")||"Not added") +'</p><p>'+(movie.publishedMessageId?'<span style="color:var(--green)">Published to public channel</span>':(movie.sourcePostId?'<span class="muted">Not yet published</span>':''))+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button>'+(movie.sourcePostId&&!movie.publishedMessageId?'<button data-publish="'+escapeHtml(movie.id)+'" type="button">Publish</button>':'')+'<button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
+  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p><p class="muted">ID: '+escapeHtml(movie.id)+' · Qualities: '+escapeHtml((movie.qualities||[]).map(item=>item.quality).join(", ")||"Not added") +'</p><p>'+(movie.publishedMessageId?'<span style="color:var(--green)">Published to public channel</span>':(movie.sourcePostId?'<span class="muted">Not yet published</span>':''))+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button>'+(movie.sourcePostId?'<button data-publish="'+escapeHtml(movie.id)+'" type="button">'+(movie.publishedMessageId?'Update post':'Publish')+'</button>':'')+'<button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
 }
 $("movieList").addEventListener("click",event=>{
   const edit=event.target.closest("[data-edit]");const del=event.target.closest("[data-delete]");const publish=event.target.closest("[data-publish]");
@@ -921,11 +932,11 @@ $("sortMovies").addEventListener("change",render);
 async function loadMovies(){try{const result=await api("/api/movies");movies=result.movies||[];render();}catch(error){$("movieList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}}
 async function publishMovie(id){
   const movie=movies.find(item=>item.id===id);
-  if(!movie||!confirm('Publish "'+movie.title+'" to the public Telegram channel?'))return;
+  if(!movie||!confirm((movie.publishedMessageId?'Update':'Publish')+' "'+movie.title+'" in the public Telegram channel?'))return;
   try{
     await api("/api/movies/"+encodeURIComponent(id)+"/publish",{method:"POST"});
     await loadMovies();
-    notice("movieNotice","Published to the public Telegram channel.","success");
+    notice("movieNotice",movie.publishedMessageId?"Public channel post updated.":"Published to the public Telegram channel.","success");
   }catch(error){notice("movieNotice",error.message,"error");}
 }
 async function loadSubmissions(){
