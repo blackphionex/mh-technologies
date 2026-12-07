@@ -726,7 +726,11 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-
 </section>
 <section class="panel">
 <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap"><div><h2 class="section-title">Movie catalogue</h2><p class="muted">Changes appear in Telegram automatically.</p></div><button id="logout" class="secondary" type="button">Sign out</button></div>
-<input id="filter" class="search" type="search" placeholder="Search titles, genres, actors..." aria-label="Filter catalogue">
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
+<input id="filter" class="search" style="flex:1;min-width:220px;margin:0" type="search" placeholder="Search title, genre, actor, director, year, description..." aria-label="Search all movie details">
+<select id="sortMovies" aria-label="Sort catalogue" style="min-width:170px"><option value="newest">Newest added</option><option value="title">Title A–Z</option><option value="year">Release year</option></select>
+</div>
+<p id="catalogueResults" class="muted" aria-live="polite"></p>
 <div id="movieList" class="movie-list"><div class="empty">Loading catalogue…</div></div>
 </section>
 </div>
@@ -786,12 +790,20 @@ async function deleteMovie(id){
   catch(error){alert(error.message);}
 }
 function render(){
-  const query=$("filter").value.toLowerCase();
-  const filtered=movies.filter(movie=>[movie.title,movie.genre,movie.cast,movie.director,movie.language].some(value=>(value||"").toLowerCase().includes(query)));
+  const query=$("filter").value.trim().toLowerCase();
+  const searchable=movie=>[movie.title,movie.genre,movie.cast,movie.director,movie.language,movie.year,movie.description].some(value=>String(value||"").toLowerCase().includes(query));
+  const filtered=movies.filter(searchable);
+  const sort=$("sortMovies").value;
+  filtered.sort((a,b)=>{
+    if(sort==="title")return String(a.title||"").localeCompare(String(b.title||""),undefined,{sensitivity:"base"});
+    if(sort==="year")return String(b.year||"").localeCompare(String(a.year||""))||String(a.title||"").localeCompare(String(b.title||""));
+    return String(b.addedAt||"").localeCompare(String(a.addedAt||""));
+  });
   $("totalCount").textContent=movies.length;
   $("genreCount").textContent=new Set(movies.map(movie=>movie.genre).filter(Boolean)).size;
   $("posterCount").textContent=movies.filter(movie=>movie.posterUrl).length;
-  if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
+  $("catalogueResults").textContent="Showing "+filtered.length+" of "+movies.length+" titles";
+  if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies. Try another title, actor, genre or keyword.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
   $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button><button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
 }
 $("movieList").addEventListener("click",event=>{
@@ -799,6 +811,7 @@ $("movieList").addEventListener("click",event=>{
   if(edit)editMovie(edit.dataset.edit);if(del)deleteMovie(del.dataset.delete);
 });
 $("filter").addEventListener("input",render);
+$("sortMovies").addEventListener("change",render);
 async function loadMovies(){try{const result=await api("/api/movies");movies=result.movies||[];render();}catch(error){$("movieList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}}
 async function loadSubmissions(){
   try{
