@@ -464,8 +464,30 @@ async function showPendingSubmissions(env, chatId) {
       { text: "✅ Approve", callback_data: "approve_post:" + post.messageId },
       { text: "❌ Reject", callback_data: "reject_post:" + post.messageId },
     ]] });
+    await sendSubmissionPreview(env, chatId, post);
   }
   if (pending.length > 10) await sendMessage(env, chatId, "Showing the 10 newest submissions. Run /pending again after reviewing these.");
+}
+
+async function sendSubmissionPreview(env, chatId, post) {
+  const media = post.media || {};
+  if (!media.fileId) return;
+  const methods = {
+    photo: "sendPhoto",
+    video: "sendVideo",
+    document: "sendDocument",
+    animation: "sendAnimation",
+    audio: "sendAudio",
+    video_note: "sendVideoNote",
+  };
+  const method = methods[media.type];
+  if (!method) return;
+  const payload = { chat_id: chatId };
+  payload[media.type === "video_note" ? "video_note" : media.type] = media.fileId;
+  if (media.type !== "video_note") {
+    payload.caption = "Captured from MH Movies · Message #" + Number(post.messageId);
+  }
+  await telegram(env, method, payload);
 }
 
 async function approveSubmission(env, chatId, postId, adminId) {
