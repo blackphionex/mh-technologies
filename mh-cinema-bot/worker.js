@@ -102,6 +102,36 @@ async function handleAdminApi(request, env, url) {
     return json({ linked: !!channel, channel: channel || null }, 200, { "Cache-Control": "no-store" });
   }
 
+  if (path === "/api/submissions" && request.method === "GET") {
+    return json({ submissions: await getPendingSubmissions(env) }, 200, { "Cache-Control": "no-store" });
+  }
+
+  const submissionAction = path.match(/^\\/api\\/submissions\\/(\\d+)\\/(approve|reject)$/);
+  if (submissionAction && request.method === "POST") {
+    const [, postId, action] = submissionAction;
+    const key = "channelpost:" + postId;
+    const post = await env.MOVIES.get(key, "json");
+    if (!post) return json({ error: "Submission not found." }, 404);
+    if (post.status === "approved" || post.status === "rejected") return json({ error: "This submission has already been reviewed." }, 409);
+    const now = new Date().toISOString();
+    if (action === "approve") {
+      const caption = String(post.caption || "").trim();
+      const title = caption.split("\\n").map(line => line.trim()).find(Boolean)?.slice(0,120) || ("Untitled submission #" + postId);
+      const movieId = crypto.randomUUID();
+      const movie = { id:movieId, title, genre:"Uncategorized",
+        description:caption.slice(0,1500) || "Submitted through MH Movies. Complete this listing in Admin Studio.",
+        year:"", language:"", director:"", cast:"", posterUrl:"", trailerUrl:"", viewingUrl:"",
+        sourcePostId:String(postId), sourceMediaType:post.media?.type || "unknown", addedAt:now, updatedAt:now };
+      await env.MOVIES.put("movie:"+movieId, JSON.stringify(movie));
+      post.movieId = movieId;
+    }
+    post.status = action === "approve" ? "approved" : "rejected";
+    post.reviewedAt = now;
+    post.reviewedBy = "admin-studio";
+    await env.MOVIES.put(key, JSON.stringify(post));
+    return json({ ok:true, status:post.status, movieId:post.movieId || null });
+  }
+
   if (path === "/api/movies" && request.method === "GET") {
     const movies = await getMovies(env);
     movies.sort((a, b) => (b.addedAt || "").localeCompare(a.addedAt || ""));
@@ -633,7 +663,7 @@ const ADMIN_HTML = String.raw`<!doctype html>
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#172943 0,#0b1220 48%);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
 button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:11px 16px;background:var(--gold);color:#18202b;font-weight:750}button.secondary{background:var(--panel2);border:1px solid var(--line);color:var(--text)}button.danger{background:#4a202b;color:#ffd9dc;border:1px solid #7c3542}button:disabled{opacity:.55;cursor:wait}
 .wrap{max-width:1180px;margin:auto;padding:28px 20px 60px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:28px}.brand{display:flex;gap:13px;align-items:center}.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#f1c46b,#a96c28);color:#18202b;font-size:24px;font-weight:900}.brand h1{font-size:21px;margin:0}.brand p{margin:2px 0 0;color:var(--muted);font-size:13px}.pill{border:1px solid var(--line);color:var(--muted);padding:6px 10px;border-radius:99px;font-size:12px}
-.panel{background:rgba(18,29,48,.94);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 18px 50px #0003}.login{max-width:430px;margin:10vh auto}.login h2,.section-title{margin:0 0 6px}.muted{color:var(--muted)}.field{display:flex;flex-direction:column;gap:6px;margin:12px 0}.field label{font-size:13px;color:#c2cee0}.field input,.field textarea,.field select,.search{width:100%;background:#0c1626;border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);outline:none}.field input:focus,.field textarea:focus,.search:focus{border-color:var(--blue)}.field textarea{min-height:90px;resize:vertical}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.wide{grid-column:1/-1}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.hidden{display:none!important}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}.stat{background:var(--panel2);border:1px solid var(--line);padding:15px;border-radius:14px}.stat b{display:block;font-size:24px}.stat span{font-size:12px;color:var(--muted)}.layout{display:grid;grid-template-columns:minmax(320px,.9fr) minmax(0,1.3fr);gap:18px;align-items:start}.movie-list{display:grid;gap:10px;margin-top:14px}.movie{display:grid;grid-template-columns:66px 1fr auto;gap:12px;align-items:center;padding:10px;background:#0e192a;border:1px solid var(--line);border-radius:13px}.poster{width:66px;height:88px;border-radius:8px;background:#24334a;object-fit:cover}.movie h3{font-size:14px;margin:0 0 3px}.movie p{font-size:12px;color:var(--muted);margin:0}.movie-actions{display:flex;gap:6px}.movie-actions button{padding:7px 9px;font-size:12px}.notice{padding:10px 12px;border-radius:10px;margin:12px 0;background:#18304a;color:#cfe5ff}.notice.error{background:#45232b;color:#ffd5d8}.notice.success{background:#17382e;color:#c9ffe3}.empty{padding:25px;text-align:center;border:1px dashed var(--line);border-radius:12px;color:var(--muted)}.preview{width:84px;height:112px;object-fit:cover;border-radius:9px;background:#24334a;display:none;margin-top:6px}
+.panel{background:rgba(18,29,48,.94);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 18px 50px #0003}.login{max-width:430px;margin:10vh auto}.login h2,.section-title{margin:0 0 6px}.muted{color:var(--muted)}.field{display:flex;flex-direction:column;gap:6px;margin:12px 0}.field label{font-size:13px;color:#c2cee0}.field input,.field textarea,.field select,.search{width:100%;background:#0c1626;border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);outline:none}.field input:focus,.field textarea:focus,.search:focus{border-color:var(--blue)}.field textarea{min-height:90px;resize:vertical}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.wide{grid-column:1/-1}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.hidden{display:none!important}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}.stat{background:var(--panel2);border:1px solid var(--line);padding:15px;border-radius:14px}.stat b{display:block;font-size:24px}.stat span{font-size:12px;color:var(--muted)}.layout{display:grid;grid-template-columns:minmax(320px,.9fr) minmax(0,1.3fr);gap:18px;align-items:start}.movie-list{display:grid;gap:10px;margin-top:14px}.submission{display:flex;justify-content:space-between;gap:14px;align-items:center;padding:14px;background:#0e192a;border:1px solid var(--line);border-radius:13px}.submission h3{font-size:14px;margin:0 0 4px}.submission p{font-size:12px;color:var(--muted);margin:3px 0;white-space:pre-wrap;overflow-wrap:anywhere}.submission-actions{display:flex;gap:7px;flex-shrink:0}.submission-actions button{padding:8px 10px;font-size:12px}.movie{display:grid;grid-template-columns:66px 1fr auto;gap:12px;align-items:center;padding:10px;background:#0e192a;border:1px solid var(--line);border-radius:13px}.poster{width:66px;height:88px;border-radius:8px;background:#24334a;object-fit:cover}.movie h3{font-size:14px;margin:0 0 3px}.movie p{font-size:12px;color:var(--muted);margin:0}.movie-actions{display:flex;gap:6px}.movie-actions button{padding:7px 9px;font-size:12px}.notice{padding:10px 12px;border-radius:10px;margin:12px 0;background:#18304a;color:#cfe5ff}.notice.error{background:#45232b;color:#ffd5d8}.notice.success{background:#17382e;color:#c9ffe3}.empty{padding:25px;text-align:center;border:1px dashed var(--line);border-radius:12px;color:var(--muted)}.preview{width:84px;height:112px;object-fit:cover;border-radius:9px;background:#24334a;display:none;margin-top:6px}
 @media(max-width:850px){.layout{grid-template-columns:1fr}.top{align-items:flex-start}.stats{grid-template-columns:repeat(3,1fr)}}@media(max-width:520px){.wrap{padding:18px 12px}.panel{padding:16px}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.stats{gap:7px}.stat{padding:10px}.stat b{font-size:20px}.movie{grid-template-columns:54px 1fr}.poster{width:54px;height:74px}.movie-actions{grid-column:2}.top{flex-wrap:wrap}}
 </style>
 </head>
@@ -645,7 +675,11 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-
 <form id="loginForm"><div class="field"><label for="password">Admin password</label><input id="password" type="password" autocomplete="current-password" required></div><button id="loginButton" type="submit">Sign in</button></form><div id="loginNotice" aria-live="polite"></div>
 </section>
 <section id="app" class="hidden">
-<div class="stats"><div class="stat"><b id="totalCount">0</b><span>Catalogue titles</span></div><div class="stat"><b id="genreCount">0</b><span>Genres</span></div><div class="stat"><b id="posterCount">0</b><span>With posters</span></div></div>
+<div class="stats"><div class="stat"><b id="totalCount">0</b><span>Catalogue titles</span></div><div class="stat"><b id="genreCount">0</b><span>Genres</span></div><div class="stat"><b id="posterCount">0</b><span>With posters</span></div><div class="stat"><b id="pendingCount">0</b><span>Pending submissions</span></div></div>
+<section class="panel" style="margin-bottom:18px">
+<div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap"><div><h2 class="section-title">Channel submissions</h2><p class="muted">Review posts from your linked MH Movies channel before adding them to the catalogue.</p></div><button id="refreshSubmissions" class="secondary" type="button">Refresh queue</button></div>
+<div id="submissionList" class="movie-list"><div class="empty">Loading submissions…</div></div><div id="submissionNotice" aria-live="polite"></div>
+</section>
 <div class="layout">
 <section class="panel">
 <h2 class="section-title" id="formTitle">Add a movie</h2><p class="muted">One entry appears in both this dashboard and Telegram.</p>
@@ -677,6 +711,7 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-
 <script>
 const $ = (id) => document.getElementById(id);
 let movies = [];
+let submissions = [];
 let editingId = null;
 const fields = ["title","genre","year","language","director","cast","description","posterUrl","trailerUrl","viewingUrl"];
 function notice(target,message,type=""){ $(target).innerHTML = message ? '<div class="notice '+type+'">'+escapeHtml(message)+'</div>' : ""; }
@@ -689,12 +724,12 @@ async function api(path,options={}){
 }
 function showApp(visible){$("login").classList.toggle("hidden",visible);$("app").classList.toggle("hidden",!visible);}
 async function checkSession(){
-  try{const result=await api("/api/me");if(result.authenticated){showApp(true);await loadMovies();}else showApp(false);}
+  try{const result=await api("/api/me");if(result.authenticated){showApp(true);await loadDashboard();}else showApp(false);}
   catch{showApp(false);}
 }
 $("loginForm").addEventListener("submit",async event=>{
   event.preventDefault();$("loginButton").disabled=true;notice("loginNotice","");
-  try{await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});$("password").value="";showApp(true);await loadMovies();}
+  try{await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});$("password").value="";showApp(true);await loadDashboard();}
   catch(error){notice("loginNotice",error.message,"error");}
   finally{$("loginButton").disabled=false;}
 });
@@ -741,6 +776,33 @@ $("movieList").addEventListener("click",event=>{
 });
 $("filter").addEventListener("input",render);
 async function loadMovies(){try{const result=await api("/api/movies");movies=result.movies||[];render();}catch(error){$("movieList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}}
+async function loadSubmissions(){
+  try{
+    const result=await api("/api/submissions");submissions=result.submissions||[];$("pendingCount").textContent=submissions.length;
+    if(!submissions.length){$("submissionList").innerHTML='<div class="empty">No pending submissions. New channel posts will appear here.</div>';return;}
+    $("submissionList").innerHTML=submissions.map(post=>{
+      const caption=escapeHtml((post.caption||"").slice(0,420));
+      const title=escapeHtml((post.caption||"").split("\\n").map(line=>line.trim()).find(Boolean)||("Untitled submission #"+post.messageId));
+      const date=post.postedAt?new Date(post.postedAt).toLocaleString():"Date unavailable";
+      return '<article class="submission"><div><h3>'+title+'</h3><p>'+escapeHtml(post.media?.type||"Unknown media")+' · Message #'+escapeHtml(post.messageId)+' · '+escapeHtml(date)+'</p><p>'+(caption||"No caption provided.")+'</p></div><div class="submission-actions"><button type="button" data-approve="'+escapeHtml(post.messageId)+'">Approve</button><button class="danger" type="button" data-reject="'+escapeHtml(post.messageId)+'">Reject</button></div></article>';
+    }).join("");
+  }catch(error){$("submissionList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}
+}
+async function reviewSubmission(id,action){
+  if(!confirm("Are you sure you want to "+(action==="approve"?"approve and add this post to the catalogue":"reject this post")+"?"))return;
+  try{
+    await api("/api/submissions/"+encodeURIComponent(id)+"/"+action,{method:"POST"});
+    notice("submissionNotice",action==="approve"?"Approved and added to catalogue. Complete its details in the movie form.":"Submission rejected.","success");
+    await Promise.all([loadSubmissions(),loadMovies()]);
+  }catch(error){notice("submissionNotice",error.message,"error");}
+}
+$("submissionList").addEventListener("click",event=>{
+  const approve=event.target.closest("[data-approve]");const reject=event.target.closest("[data-reject]");
+  if(approve)reviewSubmission(approve.dataset.approve,"approve");
+  if(reject)reviewSubmission(reject.dataset.reject,"reject");
+});
+$("refreshSubmissions").addEventListener("click",loadSubmissions);
+async function loadDashboard(){await Promise.all([loadMovies(),loadSubmissions()]);}
 checkSession();
 </script>
 </body>
