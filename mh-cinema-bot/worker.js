@@ -37,6 +37,13 @@ export default {
       return new Response("Bad request", { status: 400 });
     }
 
+    console.log("Telegram update received", {
+      updateId: update.update_id,
+      types: Object.keys(update).filter((key) => key !== "update_id"),
+      channelId: update.channel_post?.chat?.id || null,
+      channelTitle: update.channel_post?.chat?.title || null,
+      channelType: update.channel_post?.chat?.type || null,
+    });
     try {
       if (update.message) await handleMessage(update.message, env);
       if (update.channel_post) await handleChannelPost(update.channel_post, env);
@@ -232,6 +239,16 @@ function json(data, status = 200, extraHeaders = {}) {
 }
 
 async function handleChannelPost(post, env) {
+  console.log("Channel post handler invoked", {
+    channelId: post.chat?.id || null,
+    channelTitle: post.chat?.title || null,
+    channelType: post.chat?.type || null,
+    messageId: post.message_id || null,
+    hasPhoto: Boolean(post.photo?.length),
+    hasVideo: Boolean(post.video),
+    hasDocument: Boolean(post.document),
+    hasText: Boolean(post.text || post.caption),
+  });
   if (!post.chat || post.chat.type !== "channel") return;
 
   const channelKey = "config:channel";
@@ -309,6 +326,23 @@ async function handleMessage(message, env) {
   const chatId = message.chat.id;
   const text = (message.text || "").trim();
   if (!text) return;
+
+  if (text === "/fixchannel") {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const configured = await telegram(env, "setWebhook", {
+      url: "https://mh-cinema-bot.www-yabu154.workers.dev/",
+      secret_token: env.WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query", "channel_post"],
+    });
+    if (!configured.ok) return sendMessage(env, chatId, "❌ Telegram rejected webhook setup: " + escapeHtml(configured.description || "Unknown error"));
+    await env.MOVIES.put("config:webhook_channel_posts", new Date().toISOString());
+    const info = await telegram(env, "getWebhookInfo", {});
+    const allowed = (info.result?.allowed_updates || []).join(", ");
+    return sendMessage(env, chatId,
+      "✅ Webhook refreshed.\nAllowed updates: " + escapeHtml(allowed) +
+      "\nPending updates: " + Number(info.result?.pending_update_count || 0) +
+      (info.result?.last_error_message ? "\nLast Telegram error: " + escapeHtml(info.result.last_error_message) : ""));
+  }
 
   if (text === "/start") return sendMessage(env, chatId,
     "🎬 <b>Welcome to MH Cinema</b>\n\nDiscover films, browse genres and find trailers or authorized viewing options.\n\nUse the buttons below or send /help.",
