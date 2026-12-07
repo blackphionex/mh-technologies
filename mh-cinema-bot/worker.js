@@ -361,6 +361,25 @@ async function handleMessage(message, env) {
       (info.result?.last_error_message ? "\nLast Telegram error: " + escapeHtml(info.result.last_error_message) : ""));
   }
 
+  if (text === "/pending") {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    return showPendingSubmissions(env, chatId);
+  }
+
+  if (text.startsWith("/approve ")) {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const postId = text.slice(9).trim();
+    if (!/^\\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /approve MESSAGE_ID");
+    return approveSubmission(env, chatId, postId, message.from.id);
+  }
+
+  if (text.startsWith("/reject ")) {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const postId = text.slice(8).trim();
+    if (!/^\\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /reject MESSAGE_ID");
+    return rejectSubmission(env, chatId, postId, message.from.id);
+  }
+
   if (text === "/start") return sendMessage(env, chatId,
     "🎬 <b>Welcome to MH Cinema</b>\n\nDiscover films, browse genres and find trailers or authorized viewing options.\n\nUse the buttons below or send /help.",
     { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
@@ -405,6 +424,14 @@ async function handleMessage(message, env) {
 async function handleCallback(query, env) {
   const chatId = query.message.chat.id;
   await telegram(env, "answerCallbackQuery", { callback_query_id: query.id });
+  if (query.data.startsWith("approve_post:")) {
+    if (!isAdmin(query.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    return approveSubmission(env, chatId, query.data.slice(13), query.from.id);
+  }
+  if (query.data.startsWith("reject_post:")) {
+    if (!isAdmin(query.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    return rejectSubmission(env, chatId, query.data.slice(12), query.from.id);
+  }
   if (query.data === "latest") return showLatest(env, chatId);
   if (query.data === "categories") return showCategories(env, chatId);
   if (query.data === "search_help") return sendMessage(env, chatId, "🔎 Send /search followed by a title or keyword. Example: /search adventure");
@@ -414,6 +441,74 @@ async function handleCallback(query, env) {
     return sendMovie(env, chatId, movie);
   }
   if (query.data.startsWith("genre:")) return searchMovies(env, chatId, query.data.slice(6));
+}
+
+async function getPendingSubmissions(env) {
+  const listed = await env.MOVIES.list({ prefix: "channelpost:", limit: 1000 });
+  const records = await Promise.all(listed.keys.map((key) => env.MOVIES.get(key.name, "json")));
+  return records.filter((record) => record && (!record.status || record.status === "pending"))
+    .sort((a, b) => (b.postedAt || "").localeCompare(a.postedAt || ""));
+}
+
+async function showPendingSubmissions(env, chatId) {
+  const pending = await getPendingSubmissions(env);
+  if (!pending.length) return sendMessage(env, chatId, "✅ No pending channel submissions. New posts from MH Movies will appear here.");
+  await sendMessage(env, chatId, "🎞️ <b>Pending submissions: " + pending.length + "</b>\nReview each post below. Approval adds its details to the public catalogue; you can edit the entry in Admin Studio.");
+  for (const post of pending.slice(0, 10)) {
+    const caption = (post.caption || "").trim();
+    const title = caption.split("\n")[0].slice(0, 120) || "Untitled submission #" + post.messageId;
+    const details = "📥 <b>" + escapeHtml(title) + "</b>\nMedia: " + escapeHtml(post.media?.type || "unknown") +
+      "\nChannel message: " + Number(post.messageId) +
+      (caption ? "\n\n" + escapeHtml(caption.slice(0, 700)) : "\n\n<i>No caption was provided.</i>");
+    await sendMessage(env, chatId, details, { inline_keyboard: [[
+      { text: "✅ Approve", callback_data: "approve_post:" + post.messageId },
+      { text: "❌ Reject", callback_data: "reject_post:" + post.messageId },
+    ]] });
+  }
+  if (pending.length > 10) await sendMessage(env, chatId, "Showing the 10 newest submissions. Run /pending again after reviewing these.");
+}
+
+async function approveSubmission(env, chatId, postId, adminId) {
+  if (!/^\\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
+  const key = "channelpost:" + postId;
+  const post = await env.MOVIES.get(key, "json");
+  if (!post) return sendMessage(env, chatId, "Submission not found.");
+  if (post.status === "rejected") return sendMessage(env, chatId, "This submission was already rejected.");
+  if (post.status === "approved" && post.movieId) return sendMessage(env, chatId, "This submission is already approved.");
+  const caption = String(post.caption || "").trim();
+  const firstLine = caption.split("\n").map((line) => line.trim()).find(Boolean) || "";
+  const title = firstLine.slice(0, 120) || ("Untitled submission #" + postId);
+  const description = caption.slice(0, 1500) || "Submitted through the MH Movies channel. Add a description in Admin Studio before promoting this listing.";
+  const movieId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const movie = {
+    id: movieId, title, genre: "Uncategorized", description,
+    year: "", language: "", director: "", cast: "", posterUrl: "",
+    trailerUrl: "", viewingUrl: "",
+    sourcePostId: String(postId), sourceMediaType: post.media?.type || "unknown",
+    addedAt: now, updatedAt: now,
+  };
+  await env.MOVIES.put("movie:" + movieId, JSON.stringify(movie));
+  post.status = "approved";
+  post.movieId = movieId;
+  post.reviewedAt = now;
+  post.reviewedBy = String(adminId);
+  await env.MOVIES.put(key, JSON.stringify(post));
+  return sendMessage(env, chatId, "✅ Approved <b>" + escapeHtml(title) + "</b> and added it to the catalogue.\nOpen Admin Studio to complete its genre, description, poster and authorized links.");
+}
+
+async function rejectSubmission(env, chatId, postId, adminId) {
+  if (!/^\\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
+  const key = "channelpost:" + postId;
+  const post = await env.MOVIES.get(key, "json");
+  if (!post) return sendMessage(env, chatId, "Submission not found.");
+  if (post.status === "approved") return sendMessage(env, chatId, "This submission is already approved and cannot be rejected from the queue.");
+  if (post.status === "rejected") return sendMessage(env, chatId, "This submission is already rejected.");
+  post.status = "rejected";
+  post.reviewedAt = new Date().toISOString();
+  post.reviewedBy = String(adminId);
+  await env.MOVIES.put(key, JSON.stringify(post));
+  return sendMessage(env, chatId, "❌ Submission #" + Number(postId) + " rejected. It will not be added to the catalogue.");
 }
 
 async function getMovies(env) {
