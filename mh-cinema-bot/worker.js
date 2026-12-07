@@ -472,6 +472,30 @@ async function handleMessage(message, env) {
     return sendMessage(env, chatId, channel ? "📣 <b>Public channel connected</b>\n" + escapeHtml(channel.title) + (channel.username ? "\n@" + escapeHtml(channel.username) : "") : "No public channel connected yet. Use /setpublicchannel @YourPublicChannelUsername");
   }
 
+  if (text.startsWith("/addquality ")) {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const parts = text.split(/\\s+/);
+    if (parts.length !== 4) return sendMessage(env, chatId, "Usage: /addquality MOVIE_ID QUALITY MESSAGE_ID\\nExample: /addquality <movie-id> 720p 123");
+    const [, movieId, qualityRaw, postId] = parts;
+    const quality = qualityRaw.toLowerCase();
+    if (!/^[a-f0-9-]{36}$/i.test(movieId) || !/^(360p|480p|720p|1080p|1440p|2160p)$/i.test(quality) || !/^\\d+$/.test(postId)) {
+      return sendMessage(env, chatId, "Invalid details. Quality must be 360p, 480p, 720p, 1080p, 1440p or 2160p.");
+    }
+    const movie = await env.MOVIES.get("movie:" + movieId, "json");
+    if (!movie) return sendMessage(env, chatId, "Movie not found. Copy its ID from Admin Studio.");
+    const post = await env.MOVIES.get("channelpost:" + postId, "json");
+    const source = await env.MOVIES.get("config:channel", "json");
+    if (!post || !post.media || !source || String(post.channelId) !== String(source.id)) return sendMessage(env, chatId, "That message is not a saved media post from the private MH Movies channel.");
+    if (!["video", "document"].includes(post.media.type)) return sendMessage(env, chatId, "Please upload this quality as a video or document file.");
+    movie.qualities = Array.isArray(movie.qualities) ? movie.qualities : [];
+    if (movie.qualities.some(item => item.quality === quality)) return sendMessage(env, chatId, "That quality is already linked. Remove/replace it before adding another.");
+    movie.qualities.push({ quality, messageId: String(postId), channelId: post.channelId, fileId: post.media.fileId, addedAt: new Date().toISOString() });
+    movie.qualities.sort((a,b) => Number(a.quality.replace("p","")) - Number(b.quality.replace("p","")));
+    movie.updatedAt = new Date().toISOString();
+    await env.MOVIES.put("movie:" + movie.id, JSON.stringify(movie));
+    return sendMessage(env, chatId, "✅ Linked " + escapeHtml(quality) + " to <b>" + escapeHtml(movie.title) + "</b>. Viewers can now choose it in the bot.");
+  }
+
   if (text.startsWith("/approve ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const postId = text.slice(9).trim();
@@ -491,7 +515,7 @@ async function handleMessage(message, env) {
     { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
 
   if (text === "/help") return sendMessage(env, chatId,
-    "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL\n/setpublicchannel @username — connect public channel\n/publicchannelstatus — check public channel");
+    "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL\n/setpublicchannel @username — connect public channel\n/publicchannelstatus — check public channel\\n/addquality MOVIE_ID QUALITY MESSAGE_ID — link a private-channel video quality");
 
   if (text === "/latest") return showLatest(env, chatId);
   if (text === "/categories") return showCategories(env, chatId);
@@ -541,6 +565,17 @@ async function handleCallback(query, env) {
   if (query.data === "latest") return showLatest(env, chatId);
   if (query.data === "categories") return showCategories(env, chatId);
   if (query.data === "search_help") return sendMessage(env, chatId, "🔎 Send /search followed by a title or keyword. Example: /search adventure");
+  if (query.data.startsWith("quality:")) {
+    const parts = query.data.split(":");
+    const movieId = parts[1], quality = parts[2];
+    if (!/^[a-f0-9-]{36}$/i.test(movieId) || !/^(360p|480p|720p|1080p|1440p|2160p)$/.test(quality)) return;
+    const movie = await env.MOVIES.get("movie:" + movieId, "json");
+    const version = movie?.qualities?.find(item => item.quality === quality);
+    if (!version) return sendMessage(env, chatId, "That quality is not available anymore.");
+    const copied = await telegram(env, "copyMessage", { chat_id: chatId, from_chat_id: version.channelId, message_id: Number(version.messageId) });
+    if (!copied.ok) return sendMessage(env, chatId, "Sorry, Telegram could not deliver that file: " + escapeHtml(copied.description || "unknown error"));
+    return;
+  }
   if (query.data.startsWith("movie:")) {
     const movie = await env.MOVIES.get("movie:" + query.data.slice(6), "json");
     if (!movie) return sendMessage(env, chatId, "That catalogue entry is no longer available.");
@@ -684,6 +719,7 @@ async function sendMovie(env, chatId, movie) {
   if (movie.cast) body += "\n⭐ Cast: " + escapeHtml(movie.cast);
   body += "\n\n" + escapeHtml(movie.description);
   const rows = [];
+  if (Array.isArray(movie.qualities) && movie.qualities.length) rows.push(...movie.qualities.map(item => [{ text: "⬇️ Download " + item.quality, callback_data: "quality:" + movie.id + ":" + item.quality }]));
   if (movie.trailerUrl) rows.push([{ text: "▶️ Watch trailer", url: movie.trailerUrl }]);
   if (movie.viewingUrl) rows.push([{ text: "🔗 Authorized viewing", url: movie.viewingUrl }]);
   const markup = rows.length ? { inline_keyboard: rows } : undefined;
