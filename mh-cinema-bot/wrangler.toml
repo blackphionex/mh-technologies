@@ -1,0 +1,7 @@
+name = "mh-cinema-bot"
+main = "worker.js"
+compatibility_date = "2026-12-07"
+
+[[kv_namespaces]]
+binding = "MOVIES"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
