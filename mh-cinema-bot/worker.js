@@ -454,7 +454,7 @@ $("logout").addEventListener("click",async()=>{try{await api("/api/logout",{meth
 function formData(){return Object.fromEntries(fields.map(field=>[field,$(field).value.trim()]));}
 function resetForm(){editingId=null;$("movieForm").reset();$("formTitle").textContent="Add a movie";$("saveButton").textContent="Publish movie";$("cancelEdit").classList.add("hidden");$("posterPreview").style.display="none";notice("formNotice","");}
 $("cancelEdit").addEventListener("click",resetForm);
-$("posterUrl").addEventListener("input",()=>{const value=$("posterUrl").value.trim();const image=$("posterPreview");if(/^https:\\/\\//i.test(value)){image.src=value;image.style.display="block";}else image.style.display="none";});
+$("posterUrl").addEventListener("input",()=>{const value=$("posterUrl").value.trim();const image=$("posterPreview");if(value.startsWith("https://")){image.src=value;image.style.display="block";}else image.style.display="none";});
 $("movieForm").addEventListener("submit",async event=>{
   event.preventDefault();$("saveButton").disabled=true;
   try{
