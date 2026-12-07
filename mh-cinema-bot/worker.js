@@ -820,9 +820,15 @@ async function loadSubmissions(){
 async function reviewSubmission(id,action){
   if(!confirm("Are you sure you want to "+(action==="approve"?"approve and add this post to the catalogue":"reject this post")+"?"))return;
   try{
-    await api("/api/submissions/"+encodeURIComponent(id)+"/"+action,{method:"POST"});
-    notice("submissionNotice",action==="approve"?"Approved and added to catalogue. Complete its details in the movie form.":"Submission rejected.","success");
+    const result=await api("/api/submissions/"+encodeURIComponent(id)+"/"+action,{method:"POST"});
     await Promise.all([loadSubmissions(),loadMovies()]);
+    if(action==="approve"&&result.movieId){
+      editMovie(result.movieId);
+      notice("submissionNotice","Approved. Complete the movie details in the form above, then save.","success");
+      $("title").focus({preventScroll:true});
+    }else{
+      notice("submissionNotice","Submission rejected.","success");
+    }
   }catch(error){notice("submissionNotice",error.message,"error");}
 }
 $("submissionList").addEventListener("click",event=>{
