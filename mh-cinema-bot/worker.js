@@ -99,7 +99,40 @@ async function handleAdminApi(request, env, url) {
 
   if (path === "/api/channel" && request.method === "GET") {
     const channel = await env.MOVIES.get("config:channel", "json");
-    return json({ linked: !!channel, channel: channel || null }, 200, { "Cache-Control": "no-store" });
+    const publicChannel = await env.MOVIES.get("config:public_channel", "json");
+    return json({ linked: !!channel, channel: channel || null, publicChannel: publicChannel || null }, 200, { "Cache-Control": "no-store" });
+  }
+
+  const publishMatch = path.match(/^\\/api\\/movies\\/([a-f0-9-]{36})\\/publish$/i);
+  if (publishMatch && request.method === "POST") {
+    const movie = await env.MOVIES.get("movie:" + publishMatch[1], "json");
+    if (!movie) return json({ error: "Movie not found." }, 404);
+    if (!movie.sourcePostId) return json({ error: "This movie has no source post in the private Telegram channel." }, 400);
+    if (movie.publishedMessageId) return json({ error: "This movie has already been published to the public channel.", published: true }, 409);
+    const publicChannel = await env.MOVIES.get("config:public_channel", "json");
+    if (!publicChannel?.id) return json({ error: "Public channel is not configured. In Telegram, send /setpublicchannel @YourChannelUsername to the bot." }, 400);
+    const sourceChannel = await env.MOVIES.get("config:channel", "json");
+    if (!sourceChannel?.id) return json({ error: "Private source channel is not linked." }, 400);
+    const caption = [
+      "🎬 " + movie.title,
+      movie.year ? "📅 " + movie.year : "",
+      "🎭 " + movie.genre,
+      movie.description || "",
+      movie.language ? "🌐 Language: " + movie.language : "",
+      movie.viewingUrl ? "🔗 More: " + movie.viewingUrl : "",
+    ].filter(Boolean).join("\\n").slice(0, 1024);
+    const copied = await telegram(env, "copyMessage", {
+      chat_id: publicChannel.id,
+      from_chat_id: movie.sourceChannelId || sourceChannel.id,
+      message_id: Number(movie.sourcePostId),
+      caption,
+      parse_mode: "HTML",
+    });
+    if (!copied.ok || !copied.result?.message_id) return json({ error: copied.description || "Telegram could not publish this movie." }, 502);
+    movie.publishedMessageId = copied.result.message_id;
+    movie.publishedAt = new Date().toISOString();
+    await env.MOVIES.put("movie:" + movie.id, JSON.stringify(movie));
+    return json({ ok: true, publishedMessageId: movie.publishedMessageId, publicChannel: publicChannel.title || publicChannel.username || "Public channel" });
   }
 
   if (path === "/api/submissions" && request.method === "GET") {
@@ -145,7 +178,7 @@ async function handleAdminApi(request, env, url) {
       const movie = { id:movieId, title, genre:"Uncategorized",
         description:caption.slice(0,1500) || "Submitted through MH Movies. Complete this listing in Admin Studio.",
         year:"", language:"", director:"", cast:"", posterUrl:"", trailerUrl:"", viewingUrl:"",
-        sourcePostId:String(postId), sourceMediaType:post.media?.type || "unknown", addedAt:now, updatedAt:now };
+        sourcePostId:String(postId), sourceChannelId:post.channelId, sourceMediaType:post.media?.type || "unknown", addedAt:now, updatedAt:now };
       await env.MOVIES.put("movie:"+movieId, JSON.stringify(movie));
       post.movieId = movieId;
     }
@@ -420,6 +453,26 @@ async function handleMessage(message, env) {
     return showPendingSubmissions(env, chatId);
   }
 
+  if (text.startsWith("/setpublicchannel ")) {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const target = text.slice(18).trim();
+    if (!target || !/^(@[A-Za-z0-9_]{5,}|-?\\d{5,})$/.test(target)) return sendMessage(env, chatId, "Usage: /setpublicchannel @YourPublicChannelUsername\\nMake sure the bot is an administrator in that channel.");
+    const channel = await telegram(env, "getChat", { chat_id: target });
+    if (!channel.ok || channel.result?.type !== "channel") return sendMessage(env, chatId, "❌ I couldn't access that channel. Check its username and make sure this bot is an administrator.");
+    const me = await telegram(env, "getMe", {});
+    const membership = await telegram(env, "getChatMember", { chat_id: channel.result.id, user_id: me.result.id });
+    if (!membership.ok || !["administrator", "creator"].includes(membership.result?.status)) return sendMessage(env, chatId, "❌ Please make this bot an administrator in the public channel, then run the command again.");
+    const config = { id: channel.result.id, title: channel.result.title || "MH Movies Public", username: channel.result.username || "", linkedAt: new Date().toISOString() };
+    await env.MOVIES.put("config:public_channel", JSON.stringify(config));
+    return sendMessage(env, chatId, "✅ Public channel connected: <b>" + escapeHtml(config.title) + "</b>\\nApproved movies can now be published from Admin Studio.");
+  }
+
+  if (text === "/publicchannelstatus") {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const channel = await env.MOVIES.get("config:public_channel", "json");
+    return sendMessage(env, chatId, channel ? "📣 <b>Public channel connected</b>\\n" + escapeHtml(channel.title) + (channel.username ? "\\n@" + escapeHtml(channel.username) : "") : "No public channel connected yet. Use /setpublicchannel @YourPublicChannelUsername");
+  }
+
   if (text.startsWith("/approve ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const postId = text.slice(9).trim();
@@ -439,7 +492,7 @@ async function handleMessage(message, env) {
     { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
 
   if (text === "/help") return sendMessage(env, chatId,
-    "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL");
+    "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL\n/setpublicchannel @username — connect public channel\n/publicchannelstatus — check public channel");
 
   if (text === "/latest") return showLatest(env, chatId);
   if (text === "/categories") return showCategories(env, chatId);
@@ -561,7 +614,7 @@ async function approveSubmission(env, chatId, postId, adminId) {
     id: movieId, title, genre: "Uncategorized", description,
     year: "", language: "", director: "", cast: "", posterUrl: "",
     trailerUrl: "", viewingUrl: "",
-    sourcePostId: String(postId), sourceMediaType: post.media?.type || "unknown",
+    sourcePostId: String(postId), sourceChannelId: post.channelId, sourceMediaType: post.media?.type || "unknown",
     addedAt: now, updatedAt: now,
   };
   await env.MOVIES.put("movie:" + movieId, JSON.stringify(movie));
@@ -731,7 +784,7 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-
 <select id="sortMovies" aria-label="Sort catalogue" style="min-width:170px"><option value="newest">Newest added</option><option value="title">Title A–Z</option><option value="year">Release year</option></select>
 </div>
 <p id="catalogueResults" class="muted" aria-live="polite"></p>
-<div id="movieList" class="movie-list"><div class="empty">Loading catalogue…</div></div>
+<div id="movieList" class="movie-list"><div class="empty">Loading catalogue…</div></div><div id="movieNotice" aria-live="polite"></div>
 </section>
 </div>
 </section>
@@ -804,15 +857,24 @@ function render(){
   $("posterCount").textContent=movies.filter(movie=>movie.posterUrl).length;
   $("catalogueResults").textContent="Showing "+filtered.length+" of "+movies.length+" titles";
   if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies. Try another title, actor, genre or keyword.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
-  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button><button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
+  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p><p>'+(movie.publishedMessageId?'<span style="color:var(--green)">Published to public channel</span>':(movie.sourcePostId?'<span class="muted">Not yet published</span>':''))+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button>'+(movie.sourcePostId&&!movie.publishedMessageId?'<button data-publish="'+escapeHtml(movie.id)+'" type="button">Publish</button>':'')+'<button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
 }
 $("movieList").addEventListener("click",event=>{
-  const edit=event.target.closest("[data-edit]");const del=event.target.closest("[data-delete]");
-  if(edit)editMovie(edit.dataset.edit);if(del)deleteMovie(del.dataset.delete);
+  const edit=event.target.closest("[data-edit]");const del=event.target.closest("[data-delete]");const publish=event.target.closest("[data-publish]");
+  if(edit)editMovie(edit.dataset.edit);if(del)deleteMovie(del.dataset.delete);if(publish)publishMovie(publish.dataset.publish);
 });
 $("filter").addEventListener("input",render);
 $("sortMovies").addEventListener("change",render);
 async function loadMovies(){try{const result=await api("/api/movies");movies=result.movies||[];render();}catch(error){$("movieList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}}
+async function publishMovie(id){
+  const movie=movies.find(item=>item.id===id);
+  if(!movie||!confirm('Publish "'+movie.title+'" to the public Telegram channel?'))return;
+  try{
+    await api("/api/movies/"+encodeURIComponent(id)+"/publish",{method:"POST"});
+    await loadMovies();
+    notice("movieNotice","Published to the public Telegram channel.","success");
+  }catch(error){notice("movieNotice",error.message,"error");}
+}
 async function loadSubmissions(){
   try{
     const result=await api("/api/submissions");submissions=result.submissions||[];$("pendingCount").textContent=submissions.length;
