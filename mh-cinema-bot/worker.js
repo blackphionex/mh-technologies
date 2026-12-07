@@ -386,8 +386,7 @@ async function handleChannelPost(post, env) {
   const record = {
     channelId: post.chat.id,
     messageId: post.message_id,
-    caption: post.caption || post.text || "",
-    media,
+    caption: post.caption || post.text || "",    media,
     postedAt: post.date ? new Date(post.date * 1000).toISOString() : new Date().toISOString(),
   };
   await env.MOVIES.put("channelpost:" + post.message_id, JSON.stringify(record));
@@ -535,7 +534,7 @@ async function handleMessage(message, env) {
       if (/^[a-f0-9-]{36}$/i.test(movieId)) {
         const movie = await env.MOVIES.get("movie:" + movieId, "json");
         if (!movie) return sendMessage(env, chatId, "Sorry, this movie is no longer available.");
-        return sendMovie(env, chatId, movie);
+        return sendMovieGate(env, chatId, movie);
       }
     }
     return sendMessage(env, chatId,
@@ -594,6 +593,15 @@ async function handleCallback(query, env) {
   if (query.data === "latest") return showLatest(env, chatId);
   if (query.data === "categories") return showCategories(env, chatId);
   if (query.data === "search_help") return sendMessage(env, chatId, "🔎 Send /search followed by a title or keyword. Example: /search adventure");
+  if (query.data.startsWith("sponsor:")) {
+    const movieId = query.data.slice(8);
+    if (!/^[a-f0-9-]{36}$/i.test(movieId)) return;
+    const movie = await env.MOVIES.get("movie:" + movieId, "json");
+    if (!movie) return sendMessage(env, chatId, "Sorry, this movie is no longer available.");
+    await sendMessage(env, chatId, "📢 <b>MH Cinema sponsor break</b>\n\nThanks for supporting MH Cinema. Please enjoy this short promotion while we prepare your download. Your quality choices will appear in 5 seconds.");
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    return sendMovie(env, chatId, movie);
+  }
   if (query.data.startsWith("quality:")) {
     const parts = query.data.split(":");
     const movieId = parts[1], quality = parts[2];
@@ -601,7 +609,7 @@ async function handleCallback(query, env) {
     const movie = await env.MOVIES.get("movie:" + movieId, "json");
     const version = movie?.qualities?.find(item => item.quality === quality);
     if (!version) return sendMessage(env, chatId, "That quality is not available anymore.");
-    const copied = await telegram(env, "copyMessage", { chat_id: chatId, from_chat_id: version.channelId, message_id: Number(version.messageId) });
+    const copied = await telegram(env, "copyMessage", { chat_id: chatId, from_chat_id: version.channelId, message_id: Number(version.messageId), protect_content: true });
     if (!copied.ok) return sendMessage(env, chatId, "Sorry, Telegram could not deliver that file: " + escapeHtml(copied.description || "unknown error"));
     return;
   }
@@ -736,7 +744,12 @@ async function searchMovies(env, chatId, query) {
 async function sendMovieList(env, chatId, heading, movies) {
   return sendMessage(env, chatId, heading + "\nChoose a title:", {
     inline_keyboard: movies.map((movie) => [{ text: "🎬 " + movie.title.slice(0, 55), callback_data: "movie:" + movie.id }]),
-  });
+  });}
+
+async function sendMovieGate(env, chatId, movie) {
+  return sendMessage(env, chatId,
+    "🎬 <b>" + escapeHtml(movie.title) + "</b>\\n\\n📢 Before choosing your download quality, please view this short MH Cinema sponsor message. Your download options will unlock after the 5-second promotion.",
+    { inline_keyboard: [[{ text: "▶️ View promotion (5 sec)", callback_data: "sponsor:" + movie.id }]] });
 }
 
 async function sendMovie(env, chatId, movie) {
