@@ -474,11 +474,11 @@ async function handleMessage(message, env) {
 
   if (text.startsWith("/addquality ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
-    const parts = text.split(/\\s+/);
-    if (parts.length !== 4) return sendMessage(env, chatId, "Usage: /addquality MOVIE_ID QUALITY MESSAGE_ID\\nExample: /addquality <movie-id> 720p 123");
+    const parts = text.split(/\s+/);
+    if (parts.length !== 4) return sendMessage(env, chatId, "Usage: /addquality MOVIE_ID QUALITY MESSAGE_ID\nExample: /addquality <movie-id> 720p 123");
     const [, movieId, qualityRaw, postId] = parts;
     const quality = qualityRaw.toLowerCase();
-    if (!/^[a-f0-9-]{36}$/i.test(movieId) || !/^(360p|480p|720p|1080p|1440p|2160p)$/i.test(quality) || !/^\\d+$/.test(postId)) {
+    if (!/^[a-f0-9-]{36}$/i.test(movieId) || !/^(360p|480p|720p|1080p|1440p|2160p)$/i.test(quality) || !/^\d+$/.test(postId)) {
       return sendMessage(env, chatId, "Invalid details. Quality must be 360p, 480p, 720p, 1080p, 1440p or 2160p.");
     }
     const movie = await env.MOVIES.get("movie:" + movieId, "json");
