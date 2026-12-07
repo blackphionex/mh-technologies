@@ -327,6 +327,23 @@ async function handleMessage(message, env) {
   const text = (message.text || "").trim();
   if (!text) return;
 
+  if (text === "/channelstatus") {
+    if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
+    const [info, linked, posts] = await Promise.all([
+      telegram(env, "getWebhookInfo", {}),
+      env.MOVIES.get("config:channel", "json"),
+      env.MOVIES.list({ prefix: "channelpost:", limit: 5 }),
+    ]);
+    const webhook = info.result || {};
+    return sendMessage(env, chatId,
+      "<b>MH Cinema channel diagnostics</b>\nWebhook: " + (webhook.url ? "configured" : "missing") +
+      "\nAllowed updates: " + escapeHtml((webhook.allowed_updates || []).join(", ") || "not reported") +
+      "\nPending updates: " + Number(webhook.pending_update_count || 0) +
+      "\nChannel linked: " + (linked ? "YES — " + escapeHtml(linked.title || "MH Movies") : "NO") +
+      "\nSaved channel posts: " + Number(posts.keys?.length || 0) +
+      (webhook.last_error_message ? "\nLast Telegram delivery error: " + escapeHtml(webhook.last_error_message) : "\nLast Telegram delivery error: none reported"));
+  }
+
   if (text === "/fixchannel") {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const configured = await telegram(env, "setWebhook", {
