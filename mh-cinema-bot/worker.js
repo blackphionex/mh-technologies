@@ -106,7 +106,7 @@ async function handleAdminApi(request, env, url) {
     return json({ submissions: await getPendingSubmissions(env) }, 200, { "Cache-Control": "no-store" });
   }
 
-  const submissionAction = path.match(/^\\/api\\/submissions\\/(\\d+)\\/(approve|reject)$/);
+  const submissionAction = path.match(/^\/api\/submissions\/(\d+)\/(approve|reject)$/);
   if (submissionAction && request.method === "POST") {
     const [, postId, action] = submissionAction;
     const key = "channelpost:" + postId;
@@ -116,7 +116,7 @@ async function handleAdminApi(request, env, url) {
     const now = new Date().toISOString();
     if (action === "approve") {
       const caption = String(post.caption || "").trim();
-      const title = caption.split("\\n").map(line => line.trim()).find(Boolean)?.slice(0,120) || ("Untitled submission #" + postId);
+      const title = caption.split("\n").map(line => line.trim()).find(Boolean)?.slice(0,120) || ("Untitled submission #" + postId);
       const movieId = crypto.randomUUID();
       const movie = { id:movieId, title, genre:"Uncategorized",
         description:caption.slice(0,1500) || "Submitted through MH Movies. Complete this listing in Admin Studio.",
