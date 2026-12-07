@@ -748,7 +748,7 @@ async function sendMovieList(env, chatId, heading, movies) {
 
 async function sendMovieGate(env, chatId, movie) {
   return sendMessage(env, chatId,
-    "🎬 <b>" + escapeHtml(movie.title) + "</b>\\n\\n📢 Before choosing your download quality, please view this short MH Cinema sponsor message. Your download options will unlock after the 5-second promotion.",
+    "🎬 <b>" + escapeHtml(movie.title) + "</b>\n\n📢 Before choosing your download quality, please view this short MH Cinema sponsor message. Your download options will unlock after the 5-second promotion.",
     { inline_keyboard: [[{ text: "▶️ View promotion (5 sec)", callback_data: "sponsor:" + movie.id }]] });
 }
 
