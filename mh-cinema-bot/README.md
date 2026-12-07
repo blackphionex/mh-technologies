@@ -1,65 +1,88 @@
-# MH Cinema Telegram Bot
+# MH Cinema
 
-Cloudflare Worker webhook for @MHCinemaHubBot.
+Cloudflare Worker powering the @MHCinemaHubBot Telegram bot and the private MH Cinema Admin Studio.
 
-## Included in this MVP
-- /start, /help, /latest, /categories and /search
-- Movie catalogue stored in Cloudflare KV
-- Admin-only /add command
-- Movie details with trailer and authorized viewing links
+## What it includes
+
+- Telegram discovery bot: /start, /help, /latest, /categories and /search
+- Private admin website served at the Worker root URL
+- Shared movie catalogue stored in Cloudflare KV
+- Admin dashboard: add, edit, search and delete movie entries
+- Movie metadata: title, genre, year, language, director, cast and description
+- HTTPS poster, trailer and authorized viewing links
+- Telegram bot displays poster images when a poster URL is provided
+- Signed, HttpOnly, Secure, SameSite=Strict admin session cookie
 - Telegram webhook secret validation
 
-This is a discovery catalogue. It does not copy, store, or forward movie files from Telegram channels. Add only material and viewing links you have permission to distribute.
+This is a movie discovery catalogue. It does not copy, store or forward movie files. Only add posters, trailers and viewing links that you own or have permission to share.
 
-## 1. Create a Cloudflare KV namespace
-In Cloudflare Dashboard, open Workers & Pages, then KV, then Create namespace. Name it MH_CINEMA_MOVIES. Copy its namespace ID into wrangler.toml, replacing REPLACE_WITH_YOUR_KV_NAMESPACE_ID.
+## Cloudflare resources
 
-## 2. Configure Worker secrets
-From this folder, run:
+Worker name: `mh-cinema-bot`
 
-~~~bash
-npx wrangler secret put BOT_TOKEN
-npx wrangler secret put WEBHOOK_SECRET
-npx wrangler secret put ADMIN_IDS
-~~~
+KV binding: `MOVIES`
 
-BOT_TOKEN is the token from BotFather. WEBHOOK_SECRET is a long random string. ADMIN_IDS is your comma-separated numeric Telegram user ID list. Never commit these values to GitHub.
+The existing KV namespace ID is already configured in `wrangler.toml`. Do not replace it.
 
-## 3. Deploy
-~~~bash
+## Required Worker secrets
+
+Already configured:
+- `BOT_TOKEN`
+- `WEBHOOK_SECRET`
+- `ADMIN_IDS`
+
+Add these two secrets once to enable the admin website login:
+
+```bash
+npx wrangler secret put ADMIN_PASSWORD
+```
+
+Enter a strong, unique password when prompted. Do not put it in GitHub or share it in chat.
+
+Then create a separate signing secret:
+
+```bash
+openssl rand -hex 32
+npx wrangler secret put ADMIN_SESSION_SECRET
+```
+
+Paste the generated random value into the Wrangler prompt. Do not share it or commit it.
+
+## Deploy
+
+From this directory:
+
+```bash
 npx wrangler deploy
-~~~
+```
 
-Copy the deployed Worker URL, for example https://mh-cinema-bot.YOUR-SUBDOMAIN.workers.dev.
+The public bot and private admin dashboard use the same Worker URL:
 
-## 4. Set the Telegram webhook
-Open this URL after replacing the placeholders. Do not share it because it contains your bot token.
+- Admin website: `https://mh-cinema-bot.<your-subdomain>.workers.dev/`
+- Telegram bot: [@MHCinemaHubBot](https://t.me/MHCinemaHubBot)
 
-~~~text
-https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WORKER_URL>&secret_token=<WEBHOOK_SECRET>
-~~~
+The admin website is protected by the `ADMIN_PASSWORD` secret. The dashboard session expires after eight hours. Sign out when finished, especially on a shared computer.
 
-Telegram should return ok=true.
+## Manage movies
 
-## 5. Add a catalogue entry
-As an administrator, send the bot:
+Open the admin website and sign in. Add a movie using the form. Title, genre and description are required. Other metadata and HTTPS links are optional.
 
-~~~text
+When you publish, edit or delete a movie, the shared KV catalogue changes immediately. The Telegram bot reads from that same catalogue, so no second upload is needed.
+
+You can also continue using the Telegram admin command:
+
+```text
 /add Title | Genre | Description | Trailer URL | Authorized viewing URL
-~~~
+```
 
-Use - for an optional link. Links must be HTTPS. Do not add links to content you do not have permission to distribute.
+Use `-` for an optional link. The Telegram command is retained for backwards compatibility; the website supports the richer movie fields and posters.
 
-## 6. Set bot commands in BotFather
-Use /setcommands, select @MHCinemaHubBot, and paste:
+## Telegram webhook
 
-~~~text
-start - Open MH Cinema
-help - Show help
-latest - Latest catalogue additions
-categories - Browse movie genres
-search - Search the movie catalogue
-~~~
+The webhook is already configured for the deployed Worker root URL. If it ever needs to be set again, use the secure Python prompt workflow rather than putting the bot token in a browser URL or shell command.
 
 ## Notes
-This is a first catalogue MVP, not a full streaming platform. The current list reads up to 100 entries; pagination and richer admin tools can be added next.
+
+- The admin dashboard currently lists up to 1,000 catalogue entries.
+- Posters are referenced by HTTPS URL; image files are not uploaded to KV.
+- Use only authorized viewing links. This project is a catalogue/discovery tool, not a movie-file hosting service.
