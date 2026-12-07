@@ -485,7 +485,7 @@ function render(){
   $("genreCount").textContent=new Set(movies.map(movie=>movie.genre).filter(Boolean)).size;
   $("posterCount").textContent=movies.filter(movie=>movie.posterUrl).length;
   if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
-  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt="" onerror="this.style.visibility=\\'hidden\\'"><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button><button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
+  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt=""><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button><button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
 }
 $("movieList").addEventListener("click",event=>{
   const edit=event.target.closest("[data-edit]");const del=event.target.closest("[data-delete]");
@@ -496,4 +496,4 @@ async function loadMovies(){try{const result=await api("/api/movies");movies=res
 checkSession();
 </script>
 </body>
-</html>\`;
+</html>`;
