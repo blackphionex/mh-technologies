@@ -274,7 +274,16 @@ async function handleChannelPost(post, env) {
 
 async function ensureChannelPostUpdates(env) {
   const key = "config:webhook_channel_posts";
-  if (await env.MOVIES.get(key)) return;
+  console.log("Channel-post webhook setup: starting", {
+    hasBotToken: Boolean(env.BOT_TOKEN),
+    hasWebhookSecret: Boolean(env.WEBHOOK_SECRET),
+    hasMoviesBinding: Boolean(env.MOVIES),
+  });
+  const existing = await env.MOVIES.get(key);
+  if (existing) {
+    console.log("Channel-post webhook setup: marker already exists");
+    return;
+  }
   const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/setWebhook", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -285,8 +294,14 @@ async function ensureChannelPostUpdates(env) {
     }),
   });
   const result = await response.json();
-  if (!response.ok || !result.ok) throw new Error("Telegram webhook configuration failed");
+  console.log("Channel-post webhook setup: Telegram response", {
+    httpStatus: response.status,
+    ok: result.ok,
+    description: result.description || null,
+  });
+  if (!response.ok || !result.ok) throw new Error("Telegram webhook configuration failed: " + (result.description || response.status));
   await env.MOVIES.put(key, new Date().toISOString());
+  console.log("Channel-post webhook setup: marker saved");
 }
 
 async function handleMessage(message, env) {
