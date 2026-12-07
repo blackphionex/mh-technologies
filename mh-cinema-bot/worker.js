@@ -518,7 +518,7 @@ async function handleMessage(message, env) {
   }
 
   if (text === "/start" || text.startsWith("/start ")) {
-    const startPayload = text.split(/\\s+/, 2)[1] || "";
+    const startPayload = text.split(/\s+/, 2)[1] || "";
     if (startPayload.startsWith("movie_")) {
       const movieId = startPayload.slice(6);
       if (/^[a-f0-9-]{36}$/i.test(movieId)) {
@@ -528,7 +528,7 @@ async function handleMessage(message, env) {
       }
     }
     return sendMessage(env, chatId,
-      "🎬 <b>Welcome to MH Cinema</b>\\n\\nDiscover films, browse genres and find trailers or authorized viewing options.\\n\\nUse the buttons below or send /help.",
+      "🎬 <b>Welcome to MH Cinema</b>\n\nDiscover films, browse genres and find trailers or authorized viewing options.\n\nUse the buttons below or send /help.",
       { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
   }
 
