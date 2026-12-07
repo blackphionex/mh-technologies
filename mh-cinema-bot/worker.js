@@ -1,36 +1,251 @@
 const TELEGRAM_API = "https://api.telegram.org";
+const SESSION_COOKIE = "mh_cinema_admin";
+const SESSION_SECONDS = 8 * 60 * 60;
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "POST") return new Response("MH Cinema Bot is running.");
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/") {
+      return new Response(ADMIN_HTML, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    }
+
+    if (url.pathname.startsWith("/api/")) return handleAdminApi(request, env, url);
+
+    // Telegram's webhook is configured at the Worker root.
+    if (request.method !== "POST" || url.pathname !== "/") {
+      return new Response("MH Cinema is running.", { status: 200 });
+    }
+
     const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-    if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
+    if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
     let update;
-    try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
+    try {
+      update = await request.json();
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+
     try {
       if (update.message) await handleMessage(update.message, env);
       if (update.callback_query) await handleCallback(update.callback_query, env);
-    } catch (error) { console.error("Update processing failed:", error); }
+    } catch (error) {
+      console.error("Update processing failed:", error);
+    }
     return new Response("OK");
   },
 };
+
+async function handleAdminApi(request, env, url) {
+  const path = url.pathname;
+  if (!["GET", "POST", "PUT", "DELETE"].includes(request.method)) {
+    return json({ error: "Method not allowed" }, 405);
+  }
+
+  if (request.method !== "GET" && !sameOrigin(request, url)) {
+    return json({ error: "Request origin rejected" }, 403);
+  }
+
+  if (path === "/api/login" && request.method === "POST") {
+    if (!env.ADMIN_PASSWORD || !env.ADMIN_SESSION_SECRET) {
+      return json({ error: "Admin login is not configured. Add ADMIN_PASSWORD and ADMIN_SESSION_SECRET Worker secrets." }, 503);
+    }
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+    if (!constantTimeEqual(String(body.password || ""), env.ADMIN_PASSWORD)) {
+      return json({ error: "Incorrect password" }, 401);
+    }
+    const cookie = await createSessionCookie(env.ADMIN_SESSION_SECRET);
+    return json({ ok: true }, 200, {
+      "Set-Cookie": cookie,
+      "Cache-Control": "no-store",
+    });
+  }
+
+  if (path === "/api/logout" && request.method === "POST") {
+    return json({ ok: true }, 200, {
+      "Set-Cookie": SESSION_COOKIE + "=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+      "Cache-Control": "no-store",
+    });
+  }
+
+  if (path === "/api/me" && request.method === "GET") {
+    const valid = await hasAdminSession(request, env);
+    return json({ authenticated: valid }, 200, { "Cache-Control": "no-store" });
+  }
+
+  if (!await hasAdminSession(request, env)) {
+    return json({ error: "Please sign in again." }, 401, { "Cache-Control": "no-store" });
+  }
+
+  if (path === "/api/movies" && request.method === "GET") {
+    const movies = await getMovies(env);
+    movies.sort((a, b) => (b.addedAt || "").localeCompare(a.addedAt || ""));
+    return json({ movies }, 200, { "Cache-Control": "no-store" });
+  }
+
+  if (path === "/api/movies" && request.method === "POST") {
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+    const movie = validateMovie(body);
+    if (movie.error) return json({ error: movie.error }, 400);
+    movie.id = crypto.randomUUID();
+    movie.addedAt = new Date().toISOString();
+    movie.updatedAt = movie.addedAt;
+    await env.MOVIES.put("movie:" + movie.id, JSON.stringify(movie));
+    return json({ ok: true, movie }, 201);
+  }
+
+  const match = path.match(/^\/api\/movies\/([a-f0-9-]{36})$/i);
+  if (match && request.method === "PUT") {
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+    const key = "movie:" + match[1];
+    const existing = await env.MOVIES.get(key, "json");
+    if (!existing) return json({ error: "Movie not found" }, 404);
+    const movie = validateMovie(body);
+    if (movie.error) return json({ error: movie.error }, 400);
+    movie.id = existing.id;
+    movie.addedAt = existing.addedAt || new Date().toISOString();
+    movie.updatedAt = new Date().toISOString();
+    await env.MOVIES.put(key, JSON.stringify(movie));
+    return json({ ok: true, movie });
+  }
+
+  if (match && request.method === "DELETE") {
+    const key = "movie:" + match[1];
+    const existing = await env.MOVIES.get(key);
+    if (!existing) return json({ error: "Movie not found" }, 404);
+    await env.MOVIES.delete(key);
+    return json({ ok: true });
+  }
+
+  return json({ error: "Not found" }, 404);
+}
+
+function validateMovie(body) {
+  const movie = {
+    title: String(body.title || "").trim(),
+    genre: String(body.genre || "").trim(),
+    description: String(body.description || "").trim(),
+    year: String(body.year || "").trim(),
+    language: String(body.language || "").trim(),
+    director: String(body.director || "").trim(),
+    cast: String(body.cast || "").trim(),
+    posterUrl: String(body.posterUrl || "").trim(),
+    trailerUrl: String(body.trailerUrl || "").trim(),
+    viewingUrl: String(body.viewingUrl || "").trim(),
+  };
+  if (!movie.title || !movie.genre || !movie.description) {
+    return { error: "Title, genre and description are required." };
+  }
+  if (movie.title.length > 120 || movie.genre.length > 60 || movie.description.length > 1500) {
+    return { error: "Title, genre or description is too long." };
+  }
+  if (movie.year && !/^(18|19|20|21)\d{2}$/.test(movie.year)) {
+    return { error: "Enter a valid four-digit release year." };
+  }
+  for (const field of ["posterUrl", "trailerUrl", "viewingUrl"]) {
+    if (movie[field] && !/^https:\/\/\S+$/i.test(movie[field])) {
+      return { error: "Poster, trailer and viewing links must use HTTPS." };
+    }
+  }
+  return movie;
+}
+
+function sameOrigin(request, url) {
+  const origin = request.headers.get("Origin");
+  return !origin || origin === url.origin;
+}
+
+function constantTimeEqual(a, b) {
+  const length = Math.max(a.length, b.length);
+  let difference = a.length ^ b.length;
+  for (let i = 0; i < length; i++) {
+    difference |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return difference === 0;
+}
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function hmac(value, secret) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return base64Url(new Uint8Array(signature));
+}
+
+async function createSessionCookie(secret) {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const signature = await hmac(String(issuedAt) + ":mh-cinema-admin", secret);
+  const value = String(issuedAt) + "." + signature;
+  return SESSION_COOKIE + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + SESSION_SECONDS;
+}
+
+async function hasAdminSession(request, env) {
+  if (!env.ADMIN_SESSION_SECRET) return false;
+  const cookieHeader = request.headers.get("Cookie") || "";
+  const entry = cookieHeader.split(";").map((part) => part.trim()).find((part) => part.startsWith(SESSION_COOKIE + "="));
+  if (!entry) return false;
+  const value = entry.slice(SESSION_COOKIE.length + 1);
+  const pieces = value.split(".");
+  if (pieces.length !== 2 || !/^\d+$/.test(pieces[0])) return false;
+  const issuedAt = Number(pieces[0]);
+  const now = Math.floor(Date.now() / 1000);
+  if (issuedAt > now + 60 || now - issuedAt > SESSION_SECONDS) return false;
+  const expected = await hmac(pieces[0] + ":mh-cinema-admin", env.ADMIN_SESSION_SECRET);
+  return constantTimeEqual(pieces[1], expected);
+}
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extraHeaders },
+  });
+}
 
 async function handleMessage(message, env) {
   const chatId = message.chat.id;
   const text = (message.text || "").trim();
   if (!text) return;
+
   if (text === "/start") return sendMessage(env, chatId,
     "🎬 <b>Welcome to MH Cinema</b>\n\nDiscover films, browse genres and find trailers or authorized viewing options.\n\nUse the buttons below or send /help.",
     { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
+
   if (text === "/help") return sendMessage(env, chatId,
     "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL");
+
   if (text === "/latest") return showLatest(env, chatId);
   if (text === "/categories") return showCategories(env, chatId);
+
   if (text.startsWith("/search")) {
     const query = text.slice(7).trim();
     if (!query) return sendMessage(env, chatId, "Send a search term, for example: /search comedy");
     return searchMovies(env, chatId, query);
   }
+
   if (text.startsWith("/add ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ This command is for MH Cinema administrators.");
     const parts = text.slice(5).split("|").map((part) => part.trim());
@@ -38,12 +253,21 @@ async function handleMessage(message, env) {
       return sendMessage(env, chatId, "Format:\n/add Title | Genre | Description | Trailer URL | Authorized viewing URL\n\nUse https:// links, or - if unavailable. Only add links you have permission to share.");
     }
     const [title, genre, description, trailerUrl, viewingUrl] = parts;
-    if (!validOptionalUrl(trailerUrl) || !validOptionalUrl(viewingUrl)) return sendMessage(env, chatId, "Links must be HTTPS URLs, or - when unavailable.");
+    if (!validOptionalUrl(trailerUrl) || !validOptionalUrl(viewingUrl)) {
+      return sendMessage(env, chatId, "Links must be HTTPS URLs, or - if unavailable.");
+    }
     const id = crypto.randomUUID();
-    const movie = { id, title, genre, description, trailerUrl: trailerUrl === "-" ? "" : trailerUrl, viewingUrl: viewingUrl === "-" ? "" : viewingUrl, addedAt: new Date().toISOString() };
+    const movie = {
+      id, title, genre, description,
+      year: "", language: "", director: "", cast: "", posterUrl: "",
+      trailerUrl: trailerUrl === "-" ? "" : trailerUrl,
+      viewingUrl: viewingUrl === "-" ? "" : viewingUrl,
+      addedAt: new Date().toISOString(),
+    };
     await env.MOVIES.put("movie:" + id, JSON.stringify(movie));
     return sendMessage(env, chatId, "✅ Added <b>" + escapeHtml(title) + "</b> to the catalogue.");
   }
+
   return searchMovies(env, chatId, text);
 }
 
@@ -54,7 +278,7 @@ async function handleCallback(query, env) {
   if (query.data === "categories") return showCategories(env, chatId);
   if (query.data === "search_help") return sendMessage(env, chatId, "🔎 Send /search followed by a title or keyword. Example: /search adventure");
   if (query.data.startsWith("movie:")) {
-    const movie = await env.MOVIES.get(query.data.slice(6), "json");
+    const movie = await env.MOVIES.get("movie:" + query.data.slice(6), "json");
     if (!movie) return sendMessage(env, chatId, "That catalogue entry is no longer available.");
     return sendMovie(env, chatId, movie);
   }
@@ -62,46 +286,214 @@ async function handleCallback(query, env) {
 }
 
 async function getMovies(env) {
-  const listed = await env.MOVIES.list({ prefix: "movie:", limit: 100 });
+  const listed = await env.MOVIES.list({ prefix: "movie:", limit: 1000 });
   const records = await Promise.all(listed.keys.map((key) => env.MOVIES.get(key.name, "json")));
   return records.filter(Boolean);
 }
+
 async function showLatest(env, chatId) {
-  const movies = (await getMovies(env)).sort((a, b) => b.addedAt.localeCompare(a.addedAt)).slice(0, 10);
+  const movies = (await getMovies(env)).sort((a, b) => (b.addedAt || "").localeCompare(a.addedAt || "")).slice(0, 10);
   if (!movies.length) return sendMessage(env, chatId, "The catalogue is being prepared. Check back soon.");
   return sendMovieList(env, chatId, "🆕 <b>Latest additions</b>", movies);
 }
+
 async function showCategories(env, chatId) {
   const genres = [...new Set((await getMovies(env)).map((movie) => movie.genre).filter(Boolean))].sort();
   if (!genres.length) return sendMessage(env, chatId, "Categories will appear as the catalogue is populated.");
-  return sendMessage(env, chatId, "🎭 <b>Browse categories</b>", { inline_keyboard: genres.slice(0, 40).map((genre) => [{ text: genre, callback_data: "genre:" + genre }]) });
+  return sendMessage(env, chatId, "🎭 <b>Browse categories</b>", {
+    inline_keyboard: genres.slice(0, 40).map((genre) => [{ text: genre, callback_data: "genre:" + genre }]),
+  });
 }
+
 async function searchMovies(env, chatId, query) {
   const q = query.toLowerCase();
-  const matches = (await getMovies(env)).filter((movie) => [movie.title, movie.genre, movie.description].some((value) => (value || "").toLowerCase().includes(q))).slice(0, 10);
+  const matches = (await getMovies(env)).filter((movie) =>
+    [movie.title, movie.genre, movie.description, movie.cast, movie.director, movie.language]
+      .some((value) => (value || "").toLowerCase().includes(q))
+  ).slice(0, 10);
   if (!matches.length) return sendMessage(env, chatId, "No matching titles found. Try another search.");
   return sendMovieList(env, chatId, "🔎 <b>Search results</b>", matches);
 }
+
 async function sendMovieList(env, chatId, heading, movies) {
-  return sendMessage(env, chatId, heading + "\nChoose a title:", { inline_keyboard: movies.map((movie) => [{ text: "🎬 " + movie.title.slice(0, 55), callback_data: "movie:" + movie.id }]) });
+  return sendMessage(env, chatId, heading + "\nChoose a title:", {
+    inline_keyboard: movies.map((movie) => [{ text: "🎬 " + movie.title.slice(0, 55), callback_data: "movie:" + movie.id }]),
+  });
 }
+
 async function sendMovie(env, chatId, movie) {
-  let body = "🎬 <b>" + escapeHtml(movie.title) + "</b>\n🎭 Genre: " + escapeHtml(movie.genre) + "\n\n" + escapeHtml(movie.description);
+  let body = "🎬 <b>" + escapeHtml(movie.title) + "</b>";
+  if (movie.year) body += "\n📅 " + escapeHtml(movie.year);
+  body += "\n🎭 Genre: " + escapeHtml(movie.genre);
+  if (movie.language) body += "\n🌐 Language: " + escapeHtml(movie.language);
+  if (movie.director) body += "\n🎬 Director: " + escapeHtml(movie.director);
+  if (movie.cast) body += "\n⭐ Cast: " + escapeHtml(movie.cast);
+  body += "\n\n" + escapeHtml(movie.description);
   const rows = [];
   if (movie.trailerUrl) rows.push([{ text: "▶️ Watch trailer", url: movie.trailerUrl }]);
   if (movie.viewingUrl) rows.push([{ text: "🔗 Authorized viewing", url: movie.viewingUrl }]);
-  return sendMessage(env, chatId, body, rows.length ? { inline_keyboard: rows } : undefined);
+  const markup = rows.length ? { inline_keyboard: rows } : undefined;
+  if (movie.posterUrl) {
+    return telegram(env, "sendPhoto", {
+      chat_id: chatId,
+      photo: movie.posterUrl,
+      caption: body.slice(0, 1024),
+      parse_mode: "HTML",
+      reply_markup: markup,
+    });
+  }
+  return sendMessage(env, chatId, body, markup);
 }
-function isAdmin(userId, env) { return (env.ADMIN_IDS || "").split(",").map((id) => id.trim()).includes(String(userId)); }
-function validOptionalUrl(value) { return value === "-" || /^https:\/\//i.test(value); }
-function escapeHtml(value) { return String(value || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+function isAdmin(userId, env) {
+  return (env.ADMIN_IDS || "").split(",").map((id) => id.trim()).includes(String(userId));
+}
+
+function validOptionalUrl(value) {
+  return value === "-" || /^https:\/\/\S+$/i.test(value);
+}
+
+function escapeHtml(value) {
+  return String(value || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
 async function sendMessage(env, chatId, text, replyMarkup) {
   const payload = { chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true };
   if (replyMarkup) payload.reply_markup = replyMarkup;
   return telegram(env, "sendMessage", payload);
 }
+
 async function telegram(env, method, payload) {
-  const response = await fetch(TELEGRAM_API + "/bot" + env.BOT_TOKEN + "/" + method, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const response = await fetch(TELEGRAM_API + "/bot" + env.BOT_TOKEN + "/" + method, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
   if (!response.ok) throw new Error("Telegram API error: " + response.status);
   return response.json();
 }
+
+const ADMIN_HTML = String.raw\`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101827">
+<title>MH Cinema | Admin Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--panel2:#18263d;--line:#293951;--text:#f3f6fb;--muted:#9aabc2;--gold:#e9b85b;--blue:#67a6ff;--red:#ff7777;--green:#73d6a0}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#172943 0,#0b1220 48%);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
+button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:11px 16px;background:var(--gold);color:#18202b;font-weight:750}button.secondary{background:var(--panel2);border:1px solid var(--line);color:var(--text)}button.danger{background:#4a202b;color:#ffd9dc;border:1px solid #7c3542}button:disabled{opacity:.55;cursor:wait}
+.wrap{max-width:1180px;margin:auto;padding:28px 20px 60px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:28px}.brand{display:flex;gap:13px;align-items:center}.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#f1c46b,#a96c28);color:#18202b;font-size:24px;font-weight:900}.brand h1{font-size:21px;margin:0}.brand p{margin:2px 0 0;color:var(--muted);font-size:13px}.pill{border:1px solid var(--line);color:var(--muted);padding:6px 10px;border-radius:99px;font-size:12px}
+.panel{background:rgba(18,29,48,.94);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 18px 50px #0003}.login{max-width:430px;margin:10vh auto}.login h2,.section-title{margin:0 0 6px}.muted{color:var(--muted)}.field{display:flex;flex-direction:column;gap:6px;margin:12px 0}.field label{font-size:13px;color:#c2cee0}.field input,.field textarea,.field select,.search{width:100%;background:#0c1626;border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);outline:none}.field input:focus,.field textarea:focus,.search:focus{border-color:var(--blue)}.field textarea{min-height:90px;resize:vertical}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.wide{grid-column:1/-1}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.hidden{display:none!important}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}.stat{background:var(--panel2);border:1px solid var(--line);padding:15px;border-radius:14px}.stat b{display:block;font-size:24px}.stat span{font-size:12px;color:var(--muted)}.layout{display:grid;grid-template-columns:minmax(320px,.9fr) minmax(0,1.3fr);gap:18px;align-items:start}.movie-list{display:grid;gap:10px;margin-top:14px}.movie{display:grid;grid-template-columns:66px 1fr auto;gap:12px;align-items:center;padding:10px;background:#0e192a;border:1px solid var(--line);border-radius:13px}.poster{width:66px;height:88px;border-radius:8px;background:#24334a;object-fit:cover}.movie h3{font-size:14px;margin:0 0 3px}.movie p{font-size:12px;color:var(--muted);margin:0}.movie-actions{display:flex;gap:6px}.movie-actions button{padding:7px 9px;font-size:12px}.notice{padding:10px 12px;border-radius:10px;margin:12px 0;background:#18304a;color:#cfe5ff}.notice.error{background:#45232b;color:#ffd5d8}.notice.success{background:#17382e;color:#c9ffe3}.empty{padding:25px;text-align:center;border:1px dashed var(--line);border-radius:12px;color:var(--muted)}.preview{width:84px;height:112px;object-fit:cover;border-radius:9px;background:#24334a;display:none;margin-top:6px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.top{align-items:flex-start}.stats{grid-template-columns:repeat(3,1fr)}}@media(max-width:520px){.wrap{padding:18px 12px}.panel{padding:16px}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.stats{gap:7px}.stat{padding:10px}.stat b{font-size:20px}.movie{grid-template-columns:54px 1fr}.poster{width:54px;height:74px}.movie-actions{grid-column:2}.top{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top"><div class="brand"><div class="mark">MH</div><div><h1>MH Cinema</h1><p>Admin Studio · Manage your shared movie catalogue</p></div></div><span class="pill">PRIVATE ADMIN AREA</span></header>
+<section id="login" class="panel login">
+<h2>Welcome back</h2><p class="muted">Sign in to manage the MH Cinema catalogue.</p>
+<form id="loginForm"><div class="field"><label for="password">Admin password</label><input id="password" type="password" autocomplete="current-password" required></div><button id="loginButton" type="submit">Sign in</button></form><div id="loginNotice" aria-live="polite"></div>
+</section>
+<section id="app" class="hidden">
+<div class="stats"><div class="stat"><b id="totalCount">0</b><span>Catalogue titles</span></div><div class="stat"><b id="genreCount">0</b><span>Genres</span></div><div class="stat"><b id="posterCount">0</b><span>With posters</span></div></div>
+<div class="layout">
+<section class="panel">
+<h2 class="section-title" id="formTitle">Add a movie</h2><p class="muted">One entry appears in both this dashboard and Telegram.</p>
+<form id="movieForm">
+<div class="grid">
+<div class="field"><label for="title">Movie title *</label><input id="title" maxlength="120" required></div>
+<div class="field"><label for="genre">Genre *</label><input id="genre" maxlength="60" placeholder="Drama, Comedy, Action..." required></div>
+<div class="field"><label for="year">Release year</label><input id="year" inputmode="numeric" maxlength="4" placeholder="2026"></div>
+<div class="field"><label for="language">Language</label><input id="language" placeholder="English, Amharic..."></div>
+<div class="field"><label for="director">Director</label><input id="director"></div>
+<div class="field"><label for="cast">Cast / actors</label><input id="cast" placeholder="Actor names, separated by commas"></div>
+<div class="field wide"><label for="description">Description *</label><textarea id="description" maxlength="1500" required></textarea></div>
+<div class="field wide"><label for="posterUrl">Poster image URL (HTTPS)</label><input id="posterUrl" type="url" placeholder="https://..."><img id="posterPreview" class="preview" alt="Poster preview"></div>
+<div class="field wide"><label for="trailerUrl">Trailer URL (HTTPS)</label><input id="trailerUrl" type="url" placeholder="https://..."></div>
+<div class="field wide"><label for="viewingUrl">Authorized viewing URL (HTTPS)</label><input id="viewingUrl" type="url" placeholder="Only a link you have permission to share"></div>
+</div>
+<div class="actions"><button id="saveButton" type="submit">Publish movie</button><button id="cancelEdit" class="secondary hidden" type="button">Cancel edit</button></div>
+<div id="formNotice" aria-live="polite"></div>
+</form>
+</section>
+<section class="panel">
+<div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap"><div><h2 class="section-title">Movie catalogue</h2><p class="muted">Changes appear in Telegram automatically.</p></div><button id="logout" class="secondary" type="button">Sign out</button></div>
+<input id="filter" class="search" type="search" placeholder="Search titles, genres, actors..." aria-label="Filter catalogue">
+<div id="movieList" class="movie-list"><div class="empty">Loading catalogue…</div></div>
+</section>
+</div>
+</section>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+let movies = [];
+let editingId = null;
+const fields = ["title","genre","year","language","director","cast","description","posterUrl","trailerUrl","viewingUrl"];
+function notice(target,message,type=""){ $(target).innerHTML = message ? '<div class="notice '+type+'">'+escapeHtml(message)+'</div>' : ""; }
+function escapeHtml(value){return String(value||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+async function api(path,options={}){
+  const response=await fetch(path,{credentials:"same-origin",...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});
+  const data=await response.json().catch(()=>({error:"Unexpected server response"}));
+  if(!response.ok) throw new Error(data.error||"Request failed");
+  return data;
+}
+function showApp(visible){$("login").classList.toggle("hidden",visible);$("app").classList.toggle("hidden",!visible);}
+async function checkSession(){
+  try{const result=await api("/api/me");if(result.authenticated){showApp(true);await loadMovies();}else showApp(false);}
+  catch{showApp(false);}
+}
+$("loginForm").addEventListener("submit",async event=>{
+  event.preventDefault();$("loginButton").disabled=true;notice("loginNotice","");
+  try{await api("/api/login",{method:"POST",body:JSON.stringify({password:$("password").value})});$("password").value="";showApp(true);await loadMovies();}
+  catch(error){notice("loginNotice",error.message,"error");}
+  finally{$("loginButton").disabled=false;}
+});
+$("logout").addEventListener("click",async()=>{try{await api("/api/logout",{method:"POST"});}finally{showApp(false);}});
+function formData(){return Object.fromEntries(fields.map(field=>[field,$(field).value.trim()]));}
+function resetForm(){editingId=null;$("movieForm").reset();$("formTitle").textContent="Add a movie";$("saveButton").textContent="Publish movie";$("cancelEdit").classList.add("hidden");$("posterPreview").style.display="none";notice("formNotice","");}
+$("cancelEdit").addEventListener("click",resetForm);
+$("posterUrl").addEventListener("input",()=>{const value=$("posterUrl").value.trim();const image=$("posterPreview");if(/^https:\\/\\//i.test(value)){image.src=value;image.style.display="block";}else image.style.display="none";});
+$("movieForm").addEventListener("submit",async event=>{
+  event.preventDefault();$("saveButton").disabled=true;
+  try{
+    const data=formData();
+    await api(editingId?"/api/movies/"+editingId:"/api/movies",{method:editingId?"PUT":"POST",body:JSON.stringify(data)});
+    notice("formNotice",editingId?"Movie updated.":"Movie published to Telegram and the catalogue.","success");
+    resetForm();await loadMovies();
+  }catch(error){notice("formNotice",error.message,"error");}
+  finally{$("saveButton").disabled=false;}
+});
+function editMovie(id){
+  const movie=movies.find(item=>item.id===id);if(!movie)return;
+  editingId=id;fields.forEach(field=>$(field).value=movie[field]||"");
+  $("formTitle").textContent="Edit movie";$("saveButton").textContent="Save changes";$("cancelEdit").classList.remove("hidden");
+  const image=$("posterPreview");if(movie.posterUrl){image.src=movie.posterUrl;image.style.display="block";}else image.style.display="none";
+  notice("formNotice","Editing "+movie.title);
+  window.scrollTo({top:0,behavior:"smooth"});
+}
+async function deleteMovie(id){
+  const movie=movies.find(item=>item.id===id);if(!movie||!confirm('Delete "'+movie.title+'"? This removes it from Telegram too.'))return;
+  try{await api("/api/movies/"+id,{method:"DELETE"});if(editingId===id)resetForm();await loadMovies();}
+  catch(error){alert(error.message);}
+}
+function render(){
+  const query=$("filter").value.toLowerCase();
+  const filtered=movies.filter(movie=>[movie.title,movie.genre,movie.cast,movie.director,movie.language].some(value=>(value||"").toLowerCase().includes(query)));
+  $("totalCount").textContent=movies.length;
+  $("genreCount").textContent=new Set(movies.map(movie=>movie.genre).filter(Boolean)).size;
+  $("posterCount").textContent=movies.filter(movie=>movie.posterUrl).length;
+  if(!filtered.length){$("movieList").innerHTML='<div class="empty">'+(movies.length?"No matching movies.":"Your catalogue is empty. Add your first movie using the form.")+'</div>';return;}
+  $("movieList").innerHTML=filtered.map(movie=>'<article class="movie"><img class="poster" src="'+escapeHtml(movie.posterUrl||"")+'" alt="" onerror="this.style.visibility=\\'hidden\\'"><div><h3>'+escapeHtml(movie.title)+'</h3><p>'+escapeHtml(movie.year||"Year not set")+' · '+escapeHtml(movie.genre)+(movie.language?" · "+escapeHtml(movie.language):"")+'</p><p>'+escapeHtml(movie.cast||movie.description).slice(0,95)+'</p></div><div class="movie-actions"><button class="secondary" data-edit="'+escapeHtml(movie.id)+'" type="button">Edit</button><button class="danger" data-delete="'+escapeHtml(movie.id)+'" type="button">Delete</button></div></article>').join("");
+}
+$("movieList").addEventListener("click",event=>{
+  const edit=event.target.closest("[data-edit]");const del=event.target.closest("[data-delete]");
+  if(edit)editMovie(edit.dataset.edit);if(del)deleteMovie(del.dataset.delete);
+});
+$("filter").addEventListener("input",render);
+async function loadMovies(){try{const result=await api("/api/movies");movies=result.movies||[];render();}catch(error){$("movieList").innerHTML='<div class="notice error">'+escapeHtml(error.message)+'</div>';}}
+checkSession();
+</script>
+</body>
+</html>\`;
