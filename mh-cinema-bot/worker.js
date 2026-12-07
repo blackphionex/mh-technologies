@@ -103,7 +103,7 @@ async function handleAdminApi(request, env, url) {
     return json({ linked: !!channel, channel: channel || null, publicChannel: publicChannel || null }, 200, { "Cache-Control": "no-store" });
   }
 
-  const publishMatch = path.match(/^\\/api\\/movies\\/([a-f0-9-]{36})\\/publish$/i);
+  const publishMatch = path.match(/^\/api\/movies\/([a-f0-9-]{36})\/publish$/i);
   if (publishMatch && request.method === "POST") {
     const movie = await env.MOVIES.get("movie:" + publishMatch[1], "json");
     if (!movie) return json({ error: "Movie not found." }, 404);
@@ -120,13 +120,12 @@ async function handleAdminApi(request, env, url) {
       movie.description || "",
       movie.language ? "🌐 Language: " + movie.language : "",
       movie.viewingUrl ? "🔗 More: " + movie.viewingUrl : "",
-    ].filter(Boolean).join("\\n").slice(0, 1024);
+    ].filter(Boolean).join("\n").slice(0, 1024);
     const copied = await telegram(env, "copyMessage", {
       chat_id: publicChannel.id,
       from_chat_id: movie.sourceChannelId || sourceChannel.id,
       message_id: Number(movie.sourcePostId),
       caption,
-      parse_mode: "HTML",
     });
     if (!copied.ok || !copied.result?.message_id) return json({ error: copied.description || "Telegram could not publish this movie." }, 502);
     movie.publishedMessageId = copied.result.message_id;
@@ -456,7 +455,7 @@ async function handleMessage(message, env) {
   if (text.startsWith("/setpublicchannel ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const target = text.slice(18).trim();
-    if (!target || !/^(@[A-Za-z0-9_]{5,}|-?\\d{5,})$/.test(target)) return sendMessage(env, chatId, "Usage: /setpublicchannel @YourPublicChannelUsername\\nMake sure the bot is an administrator in that channel.");
+    if (!target || !/^(@[A-Za-z0-9_]{5,}|-?\d{5,})$/.test(target)) return sendMessage(env, chatId, "Usage: /setpublicchannel @YourPublicChannelUsername\nMake sure the bot is an administrator in that channel.");
     const channel = await telegram(env, "getChat", { chat_id: target });
     if (!channel.ok || channel.result?.type !== "channel") return sendMessage(env, chatId, "❌ I couldn't access that channel. Check its username and make sure this bot is an administrator.");
     const me = await telegram(env, "getMe", {});
@@ -464,13 +463,13 @@ async function handleMessage(message, env) {
     if (!membership.ok || !["administrator", "creator"].includes(membership.result?.status)) return sendMessage(env, chatId, "❌ Please make this bot an administrator in the public channel, then run the command again.");
     const config = { id: channel.result.id, title: channel.result.title || "MH Movies Public", username: channel.result.username || "", linkedAt: new Date().toISOString() };
     await env.MOVIES.put("config:public_channel", JSON.stringify(config));
-    return sendMessage(env, chatId, "✅ Public channel connected: <b>" + escapeHtml(config.title) + "</b>\\nApproved movies can now be published from Admin Studio.");
+    return sendMessage(env, chatId, "✅ Public channel connected: <b>" + escapeHtml(config.title) + "</b>\nApproved movies can now be published from Admin Studio.");
   }
 
   if (text === "/publicchannelstatus") {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const channel = await env.MOVIES.get("config:public_channel", "json");
-    return sendMessage(env, chatId, channel ? "📣 <b>Public channel connected</b>\\n" + escapeHtml(channel.title) + (channel.username ? "\\n@" + escapeHtml(channel.username) : "") : "No public channel connected yet. Use /setpublicchannel @YourPublicChannelUsername");
+    return sendMessage(env, chatId, channel ? "📣 <b>Public channel connected</b>\n" + escapeHtml(channel.title) + (channel.username ? "\n@" + escapeHtml(channel.username) : "") : "No public channel connected yet. Use /setpublicchannel @YourPublicChannelUsername");
   }
 
   if (text.startsWith("/approve ")) {
