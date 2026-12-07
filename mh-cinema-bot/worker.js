@@ -782,7 +782,7 @@ async function loadSubmissions(){
     if(!submissions.length){$("submissionList").innerHTML='<div class="empty">No pending submissions. New channel posts will appear here.</div>';return;}
     $("submissionList").innerHTML=submissions.map(post=>{
       const caption=escapeHtml((post.caption||"").slice(0,420));
-      const title=escapeHtml((post.caption||"").split("\\n").map(line=>line.trim()).find(Boolean)||("Untitled submission #"+post.messageId));
+      const title=escapeHtml((post.caption||"").split("\n").map(line=>line.trim()).find(Boolean)||("Untitled submission #"+post.messageId));
       const date=post.postedAt?new Date(post.postedAt).toLocaleString():"Date unavailable";
       return '<article class="submission"><div><h3>'+title+'</h3><p>'+escapeHtml(post.media?.type||"Unknown media")+' · Message #'+escapeHtml(post.messageId)+' · '+escapeHtml(date)+'</p><p>'+(caption||"No caption provided.")+'</p></div><div class="submission-actions"><button type="button" data-approve="'+escapeHtml(post.messageId)+'">Approve</button><button class="danger" type="button" data-reject="'+escapeHtml(post.messageId)+'">Reject</button></div></article>';
     }).join("");
