@@ -369,14 +369,14 @@ async function handleMessage(message, env) {
   if (text.startsWith("/approve ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const postId = text.slice(9).trim();
-    if (!/^\\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /approve MESSAGE_ID");
+    if (!/^\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /approve MESSAGE_ID");
     return approveSubmission(env, chatId, postId, message.from.id);
   }
 
   if (text.startsWith("/reject ")) {
     if (!isAdmin(message.from?.id, env)) return sendMessage(env, chatId, "⛔ Admin only.");
     const postId = text.slice(8).trim();
-    if (!/^\\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /reject MESSAGE_ID");
+    if (!/^\d+$/.test(postId)) return sendMessage(env, chatId, "Usage: /reject MESSAGE_ID");
     return rejectSubmission(env, chatId, postId, message.from.id);
   }
 
@@ -469,7 +469,7 @@ async function showPendingSubmissions(env, chatId) {
 }
 
 async function approveSubmission(env, chatId, postId, adminId) {
-  if (!/^\\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
+  if (!/^\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
   const key = "channelpost:" + postId;
   const post = await env.MOVIES.get(key, "json");
   if (!post) return sendMessage(env, chatId, "Submission not found.");
@@ -498,7 +498,7 @@ async function approveSubmission(env, chatId, postId, adminId) {
 }
 
 async function rejectSubmission(env, chatId, postId, adminId) {
-  if (!/^\\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
+  if (!/^\d+$/.test(String(postId))) return sendMessage(env, chatId, "Invalid channel message ID.");
   const key = "channelpost:" + postId;
   const post = await env.MOVIES.get(key, "json");
   if (!post) return sendMessage(env, chatId, "Submission not found.");
