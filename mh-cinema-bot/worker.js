@@ -39,6 +39,7 @@ export default {
 
     try {
       if (update.message) await handleMessage(update.message, env);
+      if (update.channel_post) await handleChannelPost(update.channel_post, env);
       if (update.callback_query) await handleCallback(update.callback_query, env);
     } catch (error) {
       console.error("Update processing failed:", error);
@@ -87,6 +88,11 @@ async function handleAdminApi(request, env, url) {
 
   if (!await hasAdminSession(request, env)) {
     return json({ error: "Please sign in again." }, 401, { "Cache-Control": "no-store" });
+  }
+
+  if (path === "/api/channel" && request.method === "GET") {
+    const channel = await env.MOVIES.get("config:channel", "json");
+    return json({ linked: !!channel, channel: channel || null }, 200, { "Cache-Control": "no-store" });
   }
 
   if (path === "/api/movies" && request.method === "GET") {
@@ -223,6 +229,47 @@ function json(data, status = 200, extraHeaders = {}) {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extraHeaders },
   });
+}
+
+async function handleChannelPost(post, env) {
+  if (!post.chat || post.chat.type !== "channel") return;
+
+  const channelKey = "config:channel";
+  let linked = await env.MOVIES.get(channelKey, "json");
+  if (linked && String(linked.id) !== String(post.chat.id)) return;
+
+  if (!linked) {
+    linked = {
+      id: post.chat.id,
+      title: post.chat.title || "MH Movies",
+      linkedAt: new Date().toISOString(),
+    };
+    await env.MOVIES.put(channelKey, JSON.stringify(linked));
+  }
+
+  const media = post.photo?.length
+    ? { type: "photo", fileId: post.photo[post.photo.length - 1].file_id, fileUniqueId: post.photo[post.photo.length - 1].file_unique_id }
+    : post.video
+      ? { type: "video", fileId: post.video.file_id, fileUniqueId: post.video.file_unique_id }
+      : post.document
+        ? { type: "document", fileId: post.document.file_id, fileUniqueId: post.document.file_unique_id }
+        : post.animation
+          ? { type: "animation", fileId: post.animation.file_id, fileUniqueId: post.animation.file_unique_id }
+          : post.audio
+            ? { type: "audio", fileId: post.audio.file_id, fileUniqueId: post.audio.file_unique_id }
+            : post.video_note
+              ? { type: "video_note", fileId: post.video_note.file_id, fileUniqueId: post.video_note.file_unique_id }
+              : null;
+
+  if (!media) return;
+  const record = {
+    channelId: post.chat.id,
+    messageId: post.message_id,
+    caption: post.caption || post.text || "",
+    media,
+    postedAt: post.date ? new Date(post.date * 1000).toISOString() : new Date().toISOString(),
+  };
+  await env.MOVIES.put("channelpost:" + post.message_id, JSON.stringify(record));
 }
 
 async function handleMessage(message, env) {
