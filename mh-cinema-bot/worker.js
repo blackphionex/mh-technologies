@@ -119,13 +119,20 @@ async function handleAdminApi(request, env, url) {
       "🎭 " + movie.genre,
       movie.description || "",
       movie.language ? "🌐 Language: " + movie.language : "",
-      movie.viewingUrl ? "🔗 More: " + movie.viewingUrl : "",
+      "",
+      "👇 Tap below to choose your movie quality and receive it from MH Cinema.",
     ].filter(Boolean).join("\n").slice(0, 1024);
     const copied = await telegram(env, "copyMessage", {
       chat_id: publicChannel.id,
       from_chat_id: movie.sourceChannelId || sourceChannel.id,
       message_id: Number(movie.sourcePostId),
       caption,
+      reply_markup: {
+        inline_keyboard: [[{
+          text: "🎬 Get This Movie",
+          url: "https://t.me/MHCinemaHubBot?start=movie_" + movie.id,
+        }]],
+      },
     });
     if (!copied.ok || !copied.result?.message_id) return json({ error: copied.description || "Telegram could not publish this movie." }, 502);
     movie.publishedMessageId = copied.result.message_id;
@@ -510,9 +517,20 @@ async function handleMessage(message, env) {
     return rejectSubmission(env, chatId, postId, message.from.id);
   }
 
-  if (text === "/start") return sendMessage(env, chatId,
-    "🎬 <b>Welcome to MH Cinema</b>\n\nDiscover films, browse genres and find trailers or authorized viewing options.\n\nUse the buttons below or send /help.",
-    { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
+  if (text === "/start" || text.startsWith("/start ")) {
+    const startPayload = text.split(/\\s+/, 2)[1] || "";
+    if (startPayload.startsWith("movie_")) {
+      const movieId = startPayload.slice(6);
+      if (/^[a-f0-9-]{36}$/i.test(movieId)) {
+        const movie = await env.MOVIES.get("movie:" + movieId, "json");
+        if (!movie) return sendMessage(env, chatId, "Sorry, this movie is no longer available.");
+        return sendMovie(env, chatId, movie);
+      }
+    }
+    return sendMessage(env, chatId,
+      "🎬 <b>Welcome to MH Cinema</b>\\n\\nDiscover films, browse genres and find trailers or authorized viewing options.\\n\\nUse the buttons below or send /help.",
+      { inline_keyboard: [[{ text: "🔎 Search movies", callback_data: "search_help" }], [{ text: "🆕 Latest additions", callback_data: "latest" }], [{ text: "🎭 Categories", callback_data: "categories" }]] });
+  }
 
   if (text === "/help") return sendMessage(env, chatId,
     "<b>MH Cinema commands</b>\n/start — open the main menu\n/latest — latest catalogue entries\n/categories — browse genres\n/search WORDS — search the catalogue\n\nAdmins: /add Title | Genre | Description | Trailer URL | Authorized viewing URL\n/setpublicchannel @username — connect public channel\n/publicchannelstatus — check public channel\\n/addquality MOVIE_ID QUALITY MESSAGE_ID — link a private-channel video quality");
